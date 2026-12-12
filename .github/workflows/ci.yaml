@@ -36,7 +36,23 @@ jobs:
         run: go vet ./...
 
       - name: unit tests
-        run: go test -race ./...
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race ./... 2>&1 | tee unit-tests.log
+
+      # 失败时把挂掉的用例变成 GitHub **注解**：Actions 的 job 日志只有仓库管理员能下载，
+      # 而注解是公开可读的（提交/PR 页面直接指出是哪个用例），排障不必再靠猜。
+      # 日志文件由上一步 tee 出来，任何一步没产出就静默跳过（本步自己永远成功）。
+      - name: annotate failing tests
+        if: failure()
+        shell: bash
+        run: |
+          [ -f unit-tests.log ] || exit 0
+          grep -E '^--- FAIL: ' unit-tests.log | while read -r line; do
+            echo "::error title=go test::${line#--- FAIL: }"
+          done
+          exit 0
 
       # 冒烟测试无副作用：全部读写都在临时沙箱目录内，且不发起网络请求。
       # Windows 上没有 bash 冒烟脚本，改跑 PowerShell 版本。
@@ -100,7 +116,24 @@ jobs:
       # 阈值在 Makefile 的 COVER_MIN（只许往上抬）。掉下来要么补测试，
       # 要么在提交信息里说清为什么这次例外。
       - name: coverage gate
-        run: make coverage-check
+        shell: bash
+        run: |
+          set -o pipefail
+          make coverage-check 2>&1 | tee coverage.log
+
+      # 同 test job：把失败用例（或"低于门禁"）写成公开可读的注解。
+      - name: annotate coverage failures
+        if: failure()
+        shell: bash
+        run: |
+          [ -f coverage.log ] || exit 0
+          grep -E '^--- FAIL: ' coverage.log | while read -r line; do
+            echo "::error title=go test::${line#--- FAIL: }"
+          done
+          grep -E '总覆盖率低于门禁' coverage.log | while read -r line; do
+            echo "::error title=coverage::${line}"
+          done
+          exit 0
 
   cross-build:
     name: cross build
