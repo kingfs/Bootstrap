@@ -227,7 +227,14 @@ func detectWindowsShell(env Env) string {
 //
 // 同时接受 `cmd.exe` 这样的进程名与 `$env:BS_SHELL` 里的 shell 名/路径。
 func windowsShellName(raw string) string {
-	name := strings.ToLower(filepath.Base(strings.TrimSpace(raw)))
+	name := strings.ToLower(strings.TrimSpace(raw))
+	// **不能用 filepath.Base**：它按宿主选分隔符，在 Linux/macOS 上不认 `\`，
+	// 于是 `C:\Windows\System32\cmd.exe` 整条被当成文件名、识别不出 cmd——
+	// CI 的 Linux/macOS 任务跑的正是这套"Windows 目标"用例（AGENTS.md §5）。
+	// 这里按目标平台的两种分隔符手工取 basename。
+	if i := strings.LastIndexAny(name, `\/`); i >= 0 {
+		name = name[i+1:]
+	}
 	name = strings.TrimSuffix(name, ".exe")
 	switch name {
 	case "cmd":

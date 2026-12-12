@@ -168,6 +168,27 @@ func TestDetectWindowsShellFromParentProcess(t *testing.T) {
 	}
 }
 
+// TestWindowsShellName 钉住"进程名可能是 Windows 路径，而测试可能跑在 Linux 上"：
+// 两种分隔符都要认（曾经用 filepath.Base，Linux 上不认 `\`，CI 直接红）。
+func TestWindowsShellName(t *testing.T) {
+	cases := map[string]string{
+		`C:\Windows\System32\cmd.exe`:                               "cmd",
+		`c:/windows/system32/CMD.EXE`:                               "cmd",
+		`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`: "powershell",
+		`C:\Program Files\PowerShell\7\pwsh.exe`:                    "pwsh",
+		"/usr/bin/bash":                                             "bash",
+		`C:\Program Files\Git\usr\bin\sh.exe`:                       "bash",
+		"powershell":                                                "powershell",
+		`C:\Windows\System32\conhost.exe`:                           "", // 不认识的进程：空串，由调用方兜底
+		"":                                                          "",
+	}
+	for in, want := range cases {
+		if got := windowsShellName(in); got != want {
+			t.Errorf("windowsShellName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestDetectWindowsShellParentWinsOverEnv：PSModulePath 是**机器级**变量，cmd 里
 // 也有；父进程已经说清是 cmd 时不能因为它就改判 PowerShell（这正是用户遇到的 bug：
 // cmd 里 `bs proxy env` 输出 `$env:FOO = ...`，cmd 根本执行不了）。
