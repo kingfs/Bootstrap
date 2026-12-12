@@ -107,7 +107,8 @@ func (rt *Runtime) shellInstallCmd() *cobra.Command {
 				if res.Backup != "" {
 					fmt.Fprintf(rt.out(), "备份：%s\n", res.Backup)
 				}
-				fmt.Fprintln(rt.errOut(), "提示：新开的 shell 会自动加载；当前 shell 可执行 `exec $SHELL -l` 立即生效。")
+				fmt.Fprintf(rt.errOut(), "提示：新开的 shell 会自动加载；当前 shell 执行 `%s` 立即生效。\n",
+					reloadCmd(res.Shell, fsx.ShortenHome(res.RCFile, rt.app().Paths.HomeDir)))
 			}
 			return nil
 		},

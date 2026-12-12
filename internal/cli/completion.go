@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/kingfs/Bootstrap/internal/app"
+	"github.com/kingfs/Bootstrap/pkg/fsx"
 )
 
 // 本文件只做两件事：给 cobra 自动生成的 `completion` 命令补中文用法说明，
@@ -162,6 +163,10 @@ func (rt *Runtime) renderCompletionInstall(res app.CompletionInstallResult) {
 	if res.DryRun {
 		return
 	}
-	fmt.Fprintln(rt.errOut(), "提示：新开的 shell 会自动带上补全；当前 shell 可执行 `exec $SHELL -l` 立即生效。")
+	// 各 shell 让当前会话重新读 rc 的写法不同：POSIX/fish 是 source，
+	// PowerShell 是点号（`.`＝dot-source）。写死 `exec $SHELL -l` 在
+	// Windows PowerShell / pwsh 上只会得到一条报错。
+	fmt.Fprintf(rt.errOut(), "提示：新开的 shell 会自动带上补全；当前 shell 执行 `%s` 立即生效。\n",
+		reloadCmd(res.Shell, fsx.ShortenHome(res.RCFile, rt.app().Paths.HomeDir)))
 	fmt.Fprintln(rt.errOut(), "关闭：`bs config set shell.completion false`（受管块保留给 PATH/代理包装）。")
 }

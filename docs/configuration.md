@@ -190,9 +190,26 @@ bash 会先判 `$BASH_VERSION`（dash/ksh 下不会误跑 bash 脚本）；zsh �
 
 rc 文件自动探测规则：`bash` → `~/.bashrc`（macOS 优先 `~/.bash_profile`）；
 `zsh` → `$ZDOTDIR/.zshrc` 或 `~/.zshrc`；`fish` → `~/.config/fish/conf.d/bootstrap.fish`；
-`pwsh` → `~/.config/powershell/Microsoft.PowerShell_profile.ps1`
-（Windows：`~/Documents/PowerShell/Microsoft.PowerShell_profile.ps1`）。
-`cmd.exe` 没有 rc 文件，不支持受管块。
+`pwsh`（PowerShell 7+）→ `~/.config/powershell/Microsoft.PowerShell_profile.ps1`，
+Windows 上是 `<文档>\PowerShell\Microsoft.PowerShell_profile.ps1`；
+`powershell`（Windows PowerShell 5.x）→ Windows 上是 `<文档>\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`。
+"文档"是 Windows 的已知文件夹，可能被用户/OneDrive 重定向到别的盘（例如 `D:\我的文档`）：
+bs 只在 `home` 确实是当前登录用户的家目录时才读注册表里的真实位置，测试/沙箱一律退回
+`<home>\Documents`。`cmd.exe` 没有 rc 文件，不支持受管块；cmd 里的代理见
+[README 的代理一节](../README.md#代理bs-proxy)。
+
+Windows 上"当前 shell 是 cmd 还是 PowerShell"由**父进程名**判定（`cmd.exe` /
+`powershell.exe` / `pwsh.exe` / Git Bash 的 `bash.exe`），而不是看 `PSModulePath`
+之类的环境变量——`PSModulePath` 是机器级变量，cmd 里同样非空。父进程名拿不到时才退回
+`BS_SHELL`（片段会设置它），最后才按"有没有 PowerShell 痕迹"兜底。
+
+**pwsh 片段（含你自己放在 `<config>/shell/pwsh/` 里的）请只用 ASCII。**
+Windows PowerShell 5.1 用 OEM 代码页（中文 Windows 是 936）解码原生命令输出，
+而 `bs shell init pwsh` 的内容正是经 `| Out-String | Invoke-Expression` 回到 PowerShell 的：
+UTF-8 中文注释的字节错位会**吞掉行尾换行**、把下一行代码并进注释，于是整份 profile 报
+`Unexpected token '}'`、开窗即报错。仓库内置的 pwsh 片段因此把注释写成英文；
+需要中文说明的写在这里或 design.md 里。PowerShell 7+ 没有这个问题，但同一份内容两边共用，
+所以统一按 ASCII 来。
 
 ### `ui`
 

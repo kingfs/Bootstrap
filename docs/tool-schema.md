@@ -326,6 +326,10 @@ params:
 - `asset` 支持模板；`symlink`/`symlinks` 里的 `from`/`to` **同样支持模板**
   （gradle 要写 `~/.local/share/gradle/gradle-{{version}}/bin/gradle`）。
 - 没写 `binary` 时：`repo` 模式取仓库名，直链模式取产物名去掉归档后缀。
+- `binary` 写**逻辑名**即可（`g`、`kubectl`）：归档里是 `g.exe` 时引擎会再试
+  `<name>.exe`，安装落点也按目标平台自动补 `.exe`；所以同一份清单在三个平台通用，
+  不必为 Windows 复制一份 `binary: g.exe`（`g` 的 Windows zip 就是这么用的）。
+  归档整包解压型（`extract: true`）与 Windows 的 `.zip` 都支持。
 - **卸载**（`bs tool uninstall <工具>`）删的是 bs 当初写出去的东西：`dest/binary`
   与清单里声明的软链。`params.dest`/`binary`/软链**含 `{{...}}` 模板**，或写了
   `extract: true`（整包解压型）时会明确报"不支持"并告诉你手工删哪里——这两类都无法

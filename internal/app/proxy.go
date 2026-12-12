@@ -147,6 +147,21 @@ func (a *App) ProxyOff(ctx context.Context) error {
 	return err
 }
 
+// RenderProxyOff 渲染"清除代理变量"的语句（`bs proxy env --off`）。
+//
+// 与 RenderProxyEnv 刻意分开：`--off` 的语义是**无条件清空**。若把它当成
+// "apply=false 的渲染"，配置里只要有 `proxy.default_profile`，ActiveName() 就会
+// 返回那个 profile、于是又渲染出一串 `$env:HTTP_PROXY = ...`——用户看到的是
+// "明明加了 --off，代理还在"。（`bs proxy off` 走的是 apply 路径，先改 state
+// 再渲染清除语句，不受这个坑影响。）
+func (a *App) RenderProxyOff(shell string) (string, error) {
+	sh, err := proxyenv.NormalizeShell(shell)
+	if err != nil {
+		return "", err
+	}
+	return proxyenv.RenderOff(sh)
+}
+
 // RenderProxyEnv 渲染代理环境变量。
 //
 // apply=true 表示"把当前 shell 对齐到 bs 的配置状态"：以 state/配置里的活跃

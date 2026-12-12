@@ -1041,3 +1041,49 @@ func hostRCFile(root string) string {
 	}
 	return filepath.Join(home, ".bashrc")
 }
+
+// TestShellHookHint：cmd 没有 eval/包装函数，"怎么让当前窗口生效"必须给出
+// 真正能在 cmd 里跑的一行；其它 shell 仍走 bs shell install 的提示。
+func TestShellHookHint(t *testing.T) {
+	cmd := shellHookHint("cmd")
+	if !strings.Contains(cmd, "cmd.exe") {
+		t.Errorf("cmd 提示应当点明 shell：%q", cmd)
+	}
+	if !strings.Contains(cmd, CmdProxyApplyLine) {
+		t.Errorf("cmd 提示里缺少可执行的一行：%q", cmd)
+	}
+	if !strings.Contains(CmdProxyApplyLine, "--shell cmd") {
+		t.Errorf("cmd 一行命令必须显式指定 --shell cmd：%q", CmdProxyApplyLine)
+	}
+	if strings.Contains(shellHookHint("bash"), "for /f") {
+		t.Error("非 cmd 的提示里不该出现 cmd 语法")
+	}
+}
+
+// TestProxyEnvOffAlwaysClears：`--off` 是无条件清空。配置里只要有
+// proxy.default_profile，旧实现会走"展示当前生效代理"的分支，又渲染出一串
+// `$env:HTTP_PROXY = ...`——用户看到的是"加了 --off 代理还在"。
+func TestProxyEnvOffAlwaysClears(t *testing.T) {
+	rt, _, _, root := sandbox(t)
+	writeConfig(t, root, proxyConfig)
+
+	code, out, errOut := run(t, rt, "proxy", "env", "--off", "--shell", "pwsh")
+	if code != ExitOK {
+		t.Fatalf("exit = %d, err = %s", code, errOut)
+	}
+	if !strings.Contains(out, "Remove-Item Env:HTTP_PROXY") {
+		t.Errorf("--off 应当输出清除语句：\n%s", out)
+	}
+	if strings.Contains(out, "$env:HTTP_PROXY =") {
+		t.Errorf("--off 不能把 default_profile 再渲染一遍：\n%s", out)
+	}
+
+	// cmd 方言同样只输出清除语句（`set HTTP_PROXY=`）。
+	code, out, _ = run(t, rt, "proxy", "env", "--off", "--shell", "cmd")
+	if code != ExitOK {
+		t.Fatalf("cmd exit = %d", code)
+	}
+	if !strings.Contains(out, "set HTTP_PROXY=") {
+		t.Errorf("cmd 的 --off 应当输出 set 清空语句：\n%s", out)
+	}
+}

@@ -141,6 +141,15 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
   - 不要依赖其它片段的执行顺序以外的假设；
   - 保持幂等（每次开 shell 都会执行）；
   - 只读探测要 `command -v` 判空，别让 shell 报错。
+- **`pwsh/` 下的片段与所有 pwsh 渲染内容必须只含 ASCII**（注释也用英文）：
+  Windows PowerShell 5.1 用 OEM 代码页（中文 Windows 是 936）解码原生命令输出，
+  而 `bs shell init pwsh` 的内容正是经 `| Out-String | Invoke-Expression` 回到
+  PowerShell 的。UTF-8 中文注释被 936 解码后字节错位，会**吞掉行尾换行**、把下一行
+  代码并进注释，于是 profile 报 `Unexpected token '}'`（真机复现过，用户开窗即报错）。
+  中文说明写在 Go 注释与 docs/design.md；`AutoProxyContent`/`CompletionContent`/
+  `Set.Render` 的 pwsh 分支同样如此，`app.ShellInit` 的渲染头也走
+  `shellsnip.ToASCII`（配置目录本身可能带中文）。回归测试：
+  `TestPwshShellInitIsASCII`、`TestPwshGeneratedContentIsASCII`。
 
 ## 7. 代理与 shell 集成的既有决策（不要推翻）
 
@@ -232,7 +241,21 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
 
 ## 10. 已知未完成项
 
-- **Windows 工具清单尚未编写**（`tools/windows.yaml` 为空，ADR-0014）：只保证能加载、不报错。
+- **Windows 工具清单仍在补**（`tools/windows.yaml` 为空，ADR-0014）：只保证能加载、不报错。
+  跨平台条目现在已经能声明 Windows（`when: {os: [..., windows]}` + 单独的 `via: release` 方法），
+  `g`/`golang` 就是这么落地的：zip 里是 `g.exe` 而清单写 `binary: g`（`FindBinary` 会再试
+  `<name>.exe`），装到 `~/.g/bin`，PATH 收 `~/.g/bin` 与 `~/.g/go/bin`（g 的 Go 在 `~/.g/go`
+  这个 junction 后面）。`bs tool plan g golang` 在 Windows 上是验证这条路的最快方式。
+- **Windows 的 shell 判定只看父进程名**（`pkg/hostinfo` 的 `detectWindowsShell`）：`PSModulePath`
+  是机器级变量，cmd 里也有，用它判断会让 cmd 拿到 `$env:FOO = ...` 这种执行不了的语句。
+  `powershell`（5.x）与 `pwsh`（7+）必须分开：rc 分别在 `<文档>\WindowsPowerShell` 与
+  `<文档>\PowerShell`；"文档"是可能被重定向的已知文件夹，`pkg/hostinfo.DocumentsDir` 只在
+  `home` 等于当前登录用户家目录时才读注册表——**别去掉这道闸门**，否则单测/smoke 会写到
+  真实用户的 profile 里。改这块时 Windows 真机上半分钟就能验：
+  `cmd /c "bin\bs.exe proxy env --apply"` 应当是 `set "..."`，PowerShell 里应当是 `$env:... = ...`。
+- **cmd.exe 没有 rc 文件**：`bs proxy on/off` 在 cmd 里除了改 state，还会在 stderr 打出
+  "for /f ... do @%i" 的一行（`internal/cli.CmdProxyApplyLine`，`%i` 在 `.cmd` 文件里要写 `%%i`）。
+  别把它改成装包装函数——cmd 没有 rc 可写，能生效的只有这一行或 `bs proxy exec`。
 - `tools/common.yaml` 里两个**故意留着的缺口**（别当成漏写，见 design §6.4）：
   `rust-analyzer` 在 Ubuntu/Debian 上暂无方式（官方 Release 不发布校验和，也不能用
   `via: release`；那边先用 `rustup component add rust-analyzer`）；`kustomize` 的 tag 带前缀

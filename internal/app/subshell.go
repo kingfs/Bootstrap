@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/kingfs/Bootstrap/pkg/fsx"
 )
@@ -49,8 +50,25 @@ func shellInvocation(shell, rcFile string) (string, []string) {
 	case "fish":
 		return "fish", []string{"-i", "-C", "source " + rcFile}
 	case "pwsh":
-		return "pwsh", []string{"-NoLogo", "-NoExit", "-Command", ". " + rcFile}
+		// Windows PowerShell 5.x 的可执行文件叫 powershell.exe，用 "pwsh" 会直接
+		// "找不到命令"（只装了系统自带 5.x 的机器很常见）。两者参数一致。
+		exe := "pwsh"
+		if isWindowsPowerShell(shell) {
+			exe = "powershell"
+		}
+		// 路径必须用单引号包起来：受管内容写在 cache 目录，路径里可能带空格
+		//（Windows 的文档/用户目录尤其常见）。
+		return exe, []string{"-NoLogo", "-NoExit", "-Command", ". " + psQuote(rcFile)}
 	default:
 		return "bash", []string{"--rcfile", rcFile, "-i"}
 	}
 }
+
+// isWindowsPowerShell 报告 shell 是不是 Windows PowerShell 5.x（powershell.exe）。
+func isWindowsPowerShell(shell string) bool {
+	name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(shell), ".exe"))
+	return name == "powershell"
+}
+
+// psQuote 把字符串渲染成 PowerShell 单引号字面量（内部单引号按 PowerShell 规则双写转义）。
+func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

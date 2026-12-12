@@ -3,7 +3,10 @@ package hostinfo
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
+
+	"github.com/kingfs/Bootstrap/pkg/fsx"
 )
 
 const ubuntuOSRelease = `PRETTY_NAME="Ubuntu 24.04.1 LTS"
@@ -47,6 +50,9 @@ func fakeEnv(goos string, files map[string]string, lookPath ...string) Env {
 		},
 		HomeDir: "/home/kingfs",
 		Euid:    1000,
+		// 默认"父进程未知"：真实探测会去看 go test 的父进程（不是 shell），
+		// 让用例依赖宿主的进程树就失去确定性了；需要时各自覆盖。
+		ParentProcess: func() string { return "" },
 	}
 }
 
@@ -140,6 +146,73 @@ func TestDetectWindowsShell(t *testing.T) {
 	env.Getenv = func(string) string { return "" }
 	if got := DetectWith(env).Shell; got != "cmd" {
 		t.Errorf("Shell = %q, want cmd", got)
+	}
+}
+
+// TestDetectWindowsShellFromParentProcess：Windows 上看"bs 是被哪个进程拉起来的"。
+// 这是 cmd 与 PowerShell 之间唯一可靠的判据（见 detectWindowsShell 的注释）。
+func TestDetectWindowsShellFromParentProcess(t *testing.T) {
+	cases := []struct{ parent, want string }{
+		{`C:\Windows\System32\cmd.exe`, "cmd"},
+		{`C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, "powershell"},
+		{`C:\Program Files\PowerShell\7\pwsh.exe`, "pwsh"},
+		{`C:\Program Files\Git\bin\bash.exe`, "bash"},
+	}
+	for _, tc := range cases {
+		env := fakeEnv("windows", map[string]string{})
+		env.Getenv = func(string) string { return "" }
+		env.ParentProcess = func() string { return tc.parent }
+		if got := DetectWith(env).Shell; got != tc.want {
+			t.Errorf("父进程 %q：Shell = %q，want %q", tc.parent, got, tc.want)
+		}
+	}
+}
+
+// TestDetectWindowsShellParentWinsOverEnv：PSModulePath 是**机器级**变量，cmd 里
+// 也有；父进程已经说清是 cmd 时不能因为它就改判 PowerShell（这正是用户遇到的 bug：
+// cmd 里 `bs proxy env` 输出 `$env:FOO = ...`，cmd 根本执行不了）。
+func TestDetectWindowsShellParentWinsOverEnv(t *testing.T) {
+	env := fakeEnv("windows", map[string]string{})
+	env.Getenv = func(k string) string {
+		switch k {
+		case "PSModulePath":
+			return `C:\Program Files\WindowsPowerShell\Modules`
+		case "BS_SHELL":
+			return "pwsh"
+		}
+		return ""
+	}
+	env.ParentProcess = func() string { return `C:\Windows\System32\cmd.exe` }
+	if got := DetectWith(env).Shell; got != "cmd" {
+		t.Errorf("Shell = %q, want cmd（父进程优先）", got)
+	}
+}
+
+// TestDetectWindowsShellFallsBackToBSShell：父进程名拿不到时，才看片段设置的
+// BS_SHELL（它知道自己是 5.x 还是 7+）。
+func TestDetectWindowsShellFallsBackToBSShell(t *testing.T) {
+	env := fakeEnv("windows", map[string]string{})
+	env.Getenv = func(k string) string {
+		if k == "BS_SHELL" {
+			return "powershell"
+		}
+		return ""
+	}
+	if got := DetectWith(env).Shell; got != "powershell" {
+		t.Errorf("Shell = %q, want powershell", got)
+	}
+}
+
+// TestDocumentsDir：非 Windows 就是 <home>/Documents；Windows 也只在"home 就是
+// 当前登录用户的家目录"时才读注册表——测试里的临时 home 必须退回约定路径，
+// 否则会写到真实用户的 profile（绝对不能发生的副作用）。
+func TestDocumentsDir(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	if got, want := DocumentsDir("linux", home), fsx.JoinFor("linux", home, "Documents"); got != want {
+		t.Errorf("DocumentsDir(linux) = %q, want %q", got, want)
+	}
+	if got, want := DocumentsDir("windows", home), fsx.JoinFor("windows", home, "Documents"); got != want {
+		t.Errorf("DocumentsDir(windows, 沙箱 home) = %q, want %q（不能读注册表）", got, want)
 	}
 }
 

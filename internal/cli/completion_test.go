@@ -81,7 +81,9 @@ func TestCompletionInstallThroughCLI(t *testing.T) {
 	if !strings.Contains(outStr, "shell.completion") || !strings.Contains(outStr, "受管块") {
 		t.Errorf("install 输出没说清改了什么：\n%s", outStr)
 	}
-	if !strings.Contains(errStr, "exec $SHELL -l") {
+	// 提示必须按 shell 给出对的那条（bash 是 source，PowerShell 是点号），
+	// 不能写死 `exec $SHELL -l`。
+	if !strings.Contains(errStr, "source ") {
 		t.Errorf("install 应当提示怎么立即生效：\n%s", errStr)
 	}
 	if cfg := readFileString(t, cfgPath); !strings.Contains(cfg, "completion: true") {

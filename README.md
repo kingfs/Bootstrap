@@ -14,7 +14,7 @@
 > M4 已完成（全局 `--timeout`、`tool install -i` 勾选、下载断点续传与缓存、`bs doctor --fix`、
 > `config get|set|edit`、`tool upgrade --all`、`make lint`/`make vuln`/`make docker-matrix`/
 > `make release-check` 发布彩排、GitHub 镜像前缀），现在在 M5 里继续按 stack 补清单。
-> Windows 的工具清单尚未编写。
+> Windows 的工具清单仍在补：Go 工具链（`g` + `golang`）现在三平台都可用，其余待补。
 
 ## 安装
 
@@ -207,7 +207,7 @@ https://github.com/kingfs/Bootstrap/tree/dev/internal/foo
 | `bs proxy status` | 当前代理来源、地址（凭据脱敏）；`-v` 才附上 shell 里已有的代理变量 |
 | `bs proxy use <name>` / `bs proxy on <name>` | 激活 profile，并让当前 shell 立即生效（装了 shell 受管块时自动完成） |
 | `bs proxy off` | 关闭代理（状态被记住，不再回退到环境变量） |
-| `bs proxy env [--apply] [--profile P] [--shell S]` | 输出 shell 语句供 `eval` |
+| `bs proxy env [--apply] [--off] [--profile P] [--shell S]` | 输出 shell 语句供 `eval`；`--off` 无条件输出清除语句（不管配置里有没有默认 profile） |
 | `bs proxy exec -- <cmd>` | 在带代理的子进程里执行命令（不需要 rc 集成） |
 | `bs proxy test [url]` | 分别测试直连与走代理的连通性（"直连"不读环境里的代理变量，两行都会标出实际打到哪儿） |
 | `bs proxy add <name> --http ... [--write]` | 新增 profile（默认只打印可直接粘贴的 YAML 片段） |
@@ -237,7 +237,27 @@ proxy:
 > `eval "$(bs proxy env --apply)"`。
 >
 > 同一份片段里还有 `startproxy [profile]` 与 `stopproxy` 两个函数——习惯在 rc 里手敲函数的人
-> 可以直接用，它们等价于 `bs proxy on/off` 加注入。
+> 可以直接用，它们等价于 `bs proxy on/off` 加注入（PowerShell 片段里也有同名函数）。
+
+#### Windows：一条命令开关代理
+
+`bs proxy on|off` 只改 bs 自己的状态；让**当前窗口**立即生效要靠 shell 侧那层壳。
+Windows 上 bs 会按**父进程名**自动判断你在 cmd 还是 PowerShell（`powershell.exe` 与
+`pwsh.exe` 也分得开），因此给出的语法与 rc 路径都是对的那一份：
+
+- **PowerShell（5.x / 7+）**：`bs shell install` 一次即可。之后 `bs proxy on` / `bs proxy off`
+  直接改当前会话的 `$env:HTTP(S)_PROXY`；也可以敲 `startproxy [profile]` / `stopproxy`。
+  受管块写到哪个 profile 是按宿主判定的——Windows PowerShell 5.x 用
+  `<文档>\WindowsPowerShell\...`，pwsh 7+ 用 `<文档>\PowerShell\...`；
+  "文档"被 OneDrive/用户重定向到别的盘（如 `D:\我的文档`）时也认得出。
+- **cmd.exe**：没有 rc 文件，装不了包装函数。两种等价做法：
+  - 让**当前窗口**应用现有状态（`bs proxy on/off` 自己会把这行打在 stderr 上）：
+    ```
+    for /f "delims=" %i in ('bs proxy env --apply --shell cmd') do @%i
+    ```
+    写进 `.cmd` 文件时把 `%i` 改成 `%%i`；`bs proxy env --apply --shell cmd` 输出的就是
+    一串 `set "K=V"`。
+  - 只给一条命令加代理：`bs proxy exec -- <命令>`（不需要任何 shell 集成）。
 
 ### shell（`bs shell`）
 

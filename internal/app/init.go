@@ -435,7 +435,13 @@ func (a *App) finishInit(opt InitOptions, res *InitResult) error {
 	if opt.ShellInstall == nil {
 		if _, err := shellsnip.FamilyForShell(shell); err != nil {
 			res.SkippedShell = true
-			res.ShellSkippedReason = "当前 shell（" + shell + "）不在支持范围"
+			// cmd.exe 没有 rc 文件，这是"这条路本来就不通"，不是"你的 shell 太冷门"；
+			// 说清楚，免得用户以为是 bs 没认出 cmd。
+			if strings.EqualFold(strings.TrimSuffix(strings.ToLower(shell), ".exe"), "cmd") {
+				res.ShellSkippedReason = "当前 shell 是 cmd.exe（没有 rc 文件，装不了受管块）"
+			} else {
+				res.ShellSkippedReason = "当前 shell（" + shell + "）不在支持范围"
+			}
 			return nil
 		}
 	}

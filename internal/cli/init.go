@@ -261,10 +261,15 @@ func (rt *Runtime) renderInitResult(res app.InitResult) error {
 			fmt.Fprintf(rt.errOut(), "提示：%s，已跳过 shell 集成；加 --yes（或 --with-shell）就会自动写入\n",
 				res.ShellSkippedReason)
 		case res.Overview.Shell == "":
-			fmt.Fprintf(rt.errOut(), "提示：%s，已跳过 shell 集成；想接管请手动执行 `bs shell install <bash|zsh|fish|pwsh>`\n",
+			fmt.Fprintf(rt.errOut(), "提示：%s，已跳过 shell 集成；想接管请手动执行 `bs shell install <bash|zsh|fish|pwsh|powershell>`\n",
 				res.ShellSkippedReason)
+		case isCmdShell(res.Overview.Shell):
+			// cmd 没有 rc 文件，这条路本来就不通：给它唯一能用的两条路，
+			// 而不是一句"不在支持范围"就完事。
+			fmt.Fprintf(rt.errOut(), "提示：%s，已跳过 shell 集成；cmd 里可用 `bs proxy exec -- <命令>`，"+
+				"或改用 PowerShell / Git Bash 执行 `bs shell install`\n", res.ShellSkippedReason)
 		default:
-			fmt.Fprintf(rt.errOut(), "提示：%s，已跳过 shell 集成（受管块目前只认 bash/zsh/fish/pwsh）\n",
+			fmt.Fprintf(rt.errOut(), "提示：%s，已跳过 shell 集成（受管块目前只认 bash/zsh/fish/pwsh/powershell）\n",
 				res.ShellSkippedReason)
 		}
 	}

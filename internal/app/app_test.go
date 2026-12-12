@@ -364,8 +364,9 @@ func TestShellInitHonorsAutoPathAndAutoProxy(t *testing.T) {
 
 // hasSnippet 报告渲染结果里是否包含某个片段（按 Render 的标题行判断，
 // 避免"头部说明里提到过片段名"被误当成片段本身）。
+// posix/fish 用 `# ─── name`，pwsh 用 ASCII 版 `# --- name`（见 shellsnip.Render）。
 func hasSnippet(content, name string) bool {
-	return strings.Contains(content, "# ─── "+name)
+	return strings.Contains(content, "# ─── "+name) || strings.Contains(content, "# --- "+name)
 }
 
 // TestShellInstallIsIdempotentAndReversible 覆盖 rc 受管块的三条硬要求：
@@ -821,5 +822,63 @@ func TestBashCompletionInstalled(t *testing.T) {
 	found := func(p string) bool { return p == "/usr/share/bash-completion/completions" }
 	if !bashCompletionInstalled(found) {
 		t.Error("命中已知落点时应当报 true")
+	}
+}
+
+// TestPwshShellInitIsASCII：pwsh 家族的 `bs shell init` 输出必须全是 ASCII。
+// 它是被 `| Out-String | Invoke-Expression` 消费的，而 Windows PowerShell 5.1
+// 用 OEM 代码页解码原生命令输出——中文注释会随机吞掉换行、把下一行代码并进注释，
+// 整份 profile 就报 "Unexpected token '}'"（真机复现）。
+// 这个测试把"内置片段不许写中文注释"变成机械约束，改片段时不会靠记性。
+func TestPwshShellInitIsASCII(t *testing.T) {
+	a, _ := newTestApp(t)
+	a.Cfg.Shell.AutoProxy = true
+	a.Cfg.Shell.Completion = true
+
+	init, err := a.ShellInit("pwsh")
+	if err != nil {
+		t.Fatalf("ShellInit: %v", err)
+	}
+	for _, r := range init.Content {
+		if r > 0x7F {
+			// 指到行，省得在几百行里找。
+			for i, line := range strings.Split(init.Content, "\n") {
+				for _, c := range line {
+					if c > 0x7F {
+						t.Fatalf("第 %d 行含非 ASCII 字符 %q：%s", i+1, c, line)
+					}
+				}
+			}
+			t.Fatalf("pwsh 片段含非 ASCII 字符 %q", r)
+		}
+	}
+	if !strings.Contains(init.Content, "shell init pwsh") {
+		t.Errorf("渲染头缺失：\n%s", init.Content)
+	}
+}
+
+// TestShellInvocationPowerShell：Windows PowerShell 5.x 的可执行文件叫 powershell，
+// 而只有 7+ 才有 pwsh；弄错就是"bs shell 直接报找不到命令"。
+// 另外受管内容写在 cache 目录，路径可能带空格（中文 Windows 的文档目录尤其常见），
+// dot-source 时必须用单引号包住。
+func TestShellInvocationPowerShell(t *testing.T) {
+	cases := []struct {
+		shell string
+		exe   string
+		rc    string
+		want  string
+	}{
+		{"powershell", "powershell", `D:\我的文档\subshell-rc.powershell`, `. 'D:\我的文档\subshell-rc.powershell'`},
+		{"powershell.exe", "powershell", "/tmp/rc.ps1", `. '/tmp/rc.ps1'`},
+		{"pwsh", "pwsh", "/tmp/o'brien/rc.ps1", `. '/tmp/o''brien/rc.ps1'`},
+	}
+	for _, tc := range cases {
+		exe, args := shellInvocation(tc.shell, tc.rc)
+		if exe != tc.exe {
+			t.Errorf("%s: exe = %q, want %q", tc.shell, exe, tc.exe)
+		}
+		if len(args) == 0 || args[len(args)-1] != tc.want {
+			t.Errorf("%s: dot-source 参数 = %v, want 最后一项 %q", tc.shell, args, tc.want)
+		}
 	}
 }

@@ -28,7 +28,31 @@ func (rt *Runtime) hintShellHook() {
 	if rt.Opts.DryRun || inShellHook() {
 		return
 	}
-	fmt.Fprintln(rt.errOut(), "提示：当前 shell 未装包装函数，代理只在 bs 自己的网络操作里生效；`bs shell install` 一次即可自动注入。")
+	fmt.Fprintln(rt.errOut(), shellHookHint(rt.detectedShell()))
+}
+
+// CmdProxyApplyLine 是 cmd.exe 里"把 bs 渲染的 set 语句执行进当前窗口"的那一行。
+//
+// cmd 没有 eval（也不能像 PowerShell 那样装函数钩子），但 `for /f` 可以逐行读命令
+// 输出、`@%i` 在当前 cmd 进程里执行那一行——所以父窗口的环境变量是真被改掉的。
+// 批处理文件里要把 %i 写成 %%i。
+const CmdProxyApplyLine = `for /f "delims=" %i in ('bs proxy env --apply --shell cmd') do @%i`
+
+// shellHookHint 返回"当前 shell 里怎么让代理立即生效"的提示（写 stderr）。
+//
+// 抽成纯函数是为了能单测：真实运行时要靠父进程名判定当前 shell，而单测进程的
+// 父进程（go test）并不是 shell。
+func shellHookHint(shell string) string {
+	if isCmdShell(shell) {
+		return "当前 shell 是 cmd.exe，没有 rc 文件装不了包装函数。让本窗口立即生效：\n  " + CmdProxyApplyLine
+	}
+	return "提示：当前 shell 未装包装函数，代理只在 bs 自己的网络操作里生效；`bs shell install` 一次即可自动注入。"
+}
+
+// isCmdShell 报告 shell 名是不是 cmd.exe（含 cmd/batch/bat 这些别名）。
+func isCmdShell(shell string) bool {
+	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(shell)), ".exe")
+	return name == "cmd" || name == "batch" || name == "bat"
 }
 
 func (rt *Runtime) proxyCmd() *cobra.Command {
@@ -242,11 +266,15 @@ func (rt *Runtime) proxyEnvCmd() *cobra.Command {
 			if _, err := proxyenv.NormalizeShell(sh); err != nil {
 				return usageErr(err)
 			}
+			// --off 是"无条件清空"：不能走 RenderProxyEnv 的 apply=false 分支——
+			// 配置里有 default_profile 时那条路会把 profile 再渲染一遍（关不掉）。
+			var text string
+			var err error
 			if off {
-				profile = ""
-				apply = false
+				text, err = rt.app().RenderProxyOff(sh)
+			} else {
+				text, err = rt.app().RenderProxyEnv(profile, apply, sh)
 			}
-			text, err := rt.app().RenderProxyEnv(profile, apply && !off, sh)
 			if err != nil {
 				return failf("%v", err)
 			}

@@ -15,12 +15,16 @@ import (
 
 // Platform 描述当前机器环境。
 type Platform struct {
-	OS          string   // linux | darwin | windows
-	Arch        string   // amd64 | arm64 | 386 | ...
-	Distro      string   // ubuntu / debian / fedora / arch / alpine ...（仅 linux）
-	DistroVer   string   // 24.04 之类
-	DistroLike  []string // ID_LIKE 列表
-	Shell       string   // bash | zsh | fish | pwsh | cmd
+	OS         string   // linux | darwin | windows
+	Arch       string   // amd64 | arm64 | 386 | ...
+	Distro     string   // ubuntu / debian / fedora / arch / alpine ...（仅 linux）
+	DistroVer  string   // 24.04 之类
+	DistroLike []string // ID_LIKE 列表
+	// Shell 是"启动 bs 的那个 shell"：bash | zsh | fish | pwsh | powershell | cmd。
+	//
+	// powershell（Windows PowerShell 5.x）与 pwsh（7+）必须分开：两者的
+	// profile 分别落在 Documents\WindowsPowerShell 与 Documents\PowerShell 下。
+	Shell       string
 	HomeDir     string
 	IsWSL       bool
 	IsContainer bool
@@ -40,6 +44,9 @@ type Env struct {
 	Stat     func(string) (os.FileInfo, error)
 	HomeDir  string
 	Euid     int
+	// ParentProcess 返回父进程的可执行文件名（`cmd.exe`、`powershell.exe`…）。
+	// 为空时用平台内置探测；测试注入它即可模拟"bs 是从哪个 shell 启动的"。
+	ParentProcess func() string
 }
 
 // OSEnv 返回基于真实系统的探测输入。
@@ -81,6 +88,9 @@ func DetectWith(env Env) Platform {
 	}
 	if env.HomeDir == "" {
 		env.HomeDir = userHomeDir()
+	}
+	if env.ParentProcess == nil {
+		env.ParentProcess = parentExecutableName
 	}
 
 	p := Platform{
@@ -156,10 +166,7 @@ func isContainer(env Env) bool {
 
 func detectShell(env Env) string {
 	if env.GOOS == "windows" {
-		if env.Getenv("PSModulePath") != "" || env.Getenv("POWERSHELL_DISTRIBUTION_CHANNEL") != "" {
-			return "pwsh"
-		}
-		return "cmd"
+		return detectWindowsShell(env)
 	}
 	if s := strings.TrimSpace(env.Getenv("SHELL")); s != "" {
 		return filepath.Base(s)
@@ -180,11 +187,65 @@ func detectShell(env Env) string {
 		if s := loginShellFromPasswd(env); s != "" {
 			return s
 		}
-		if s := parentProcessName(env); s != "" {
+		if s := parentShellFromProc(env); s != "" {
 			return s
 		}
 	}
 	return ""
+}
+
+// detectWindowsShell 判断 bs 是从哪个 shell 启动的。
+//
+// 为什么不能只看环境变量：`PSModulePath` 是**机器级**变量，cmd.exe 里同样非空，
+// 拿它判定"当前在 PowerShell 里"会让 cmd 用户拿到 `$env:FOO = '...'` 这种根本没法
+// 执行的语句（用户实测反馈）。父进程名才是"当下事实"——这与 Linux 上读 /proc 的
+// 父进程名（parentShellFromProc）是同一个思路。
+//
+// 区分 powershell 与 pwsh 是必要的：Windows PowerShell 5.x 与 PowerShell 7+
+// 的 profile 目录不同（Documents\WindowsPowerShell 与 Documents\PowerShell）。
+func detectWindowsShell(env Env) string {
+	// 1. 父进程：cmd.exe / powershell.exe / pwsh.exe / Git Bash 的 bash.exe …
+	if env.ParentProcess != nil {
+		if s := windowsShellName(env.ParentProcess()); s != "" {
+			return s
+		}
+	}
+	// 2. 包装函数（tools/snippets/*/10-proxy.*）设置的 BS_SHELL：能纠正
+	//    "bs 被别的进程转手启动（父进程不是 shell）"这种父进程名不可用的场景。
+	if s := windowsShellName(env.Getenv("BS_SHELL")); s != "" {
+		return s
+	}
+	// 3. 兜底：有 PowerShell 痕迹就按 PowerShell 处理，否则 cmd。
+	//    这只是兜底——机器上装了 PowerShell 不等于当前就在 PowerShell 里。
+	if env.Getenv("PSModulePath") != "" || env.Getenv("POWERSHELL_DISTRIBUTION_CHANNEL") != "" {
+		return "pwsh"
+	}
+	return "cmd"
+}
+
+// windowsShellName 把进程名/路径归一化成 bs 认识的 shell 名（不认识就返回空串）。
+//
+// 同时接受 `cmd.exe` 这样的进程名与 `$env:BS_SHELL` 里的 shell 名/路径。
+func windowsShellName(raw string) string {
+	name := strings.ToLower(filepath.Base(strings.TrimSpace(raw)))
+	name = strings.TrimSuffix(name, ".exe")
+	switch name {
+	case "cmd":
+		return "cmd"
+	case "powershell":
+		return "powershell"
+	case "pwsh", "pwsh-preview":
+		return "pwsh"
+	case "bash", "sh":
+		// Git for Windows / MSYS2 里的 bash.exe、sh.exe。
+		return "bash"
+	case "zsh":
+		return "zsh"
+	case "fish":
+		return "fish"
+	default:
+		return ""
+	}
 }
 
 // loginShellFromPasswd 从 /etc/passwd 里找当前用户的登录 shell。
@@ -217,11 +278,11 @@ func loginShellFromPasswd(env Env) string {
 	return ""
 }
 
-// parentProcessName 从 /proc 读出父进程名（bs 由哪个 shell 启动的）。
+// parentShellFromProc 从 /proc 读出父进程名（bs 由哪个 shell 启动的）。
 //
 // /etc/passwd 里记的是"登录 shell"，而用户当前可能在另一个 shell 里敲命令
 // （例如登录 shell 是 bash、实际在 zsh 里跑 bs），父进程名更贴近当下事实。
-func parentProcessName(env Env) string {
+func parentShellFromProc(env Env) string {
 	status, err := env.ReadFile("/proc/self/status")
 	if err != nil {
 		return ""

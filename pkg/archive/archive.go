@@ -252,21 +252,30 @@ func hasWindowsVolume(name string) bool {
 //
 // 先按"文件名精确匹配"找，再退化为"任意 bin/ 目录下的同名文件"，
 // 因为不同项目的归档布局差异很大（顶层 ./g、./bin/g、./g_1.2.3_linux_amd64/g）。
+//
+// Windows 归档里文件带 .exe（清单里写的仍是逻辑名 g），所以精确匹配失败后
+// 再按 `<name>.exe` 找一次——同一份清单才能在三个平台通用，不必为 Windows
+// 另写一个 binary: g.exe。
 func FindBinary(files []string, name string) (string, bool) {
 	if name == "" {
 		return "", false
 	}
+	if found, ok := findExactBase(files, name); ok {
+		return found, true
+	}
+	if filepath.Ext(name) == "" {
+		return findExactBase(files, name+".exe")
+	}
+	return "", false
+}
+
+// findExactBase 按 basename 精确匹配（必须是普通文件）。
+func findExactBase(files []string, name string) (string, bool) {
 	base := filepath.Base(name)
 	for _, f := range files {
 		if filepath.Base(f) == base && fsx.IsFile(f) {
 			return f, true
 		}
-	}
-	for _, f := range files {
-		if filepath.Base(f) != base || !fsx.IsFile(f) {
-			continue
-		}
-		return f, true
 	}
 	return "", false
 }

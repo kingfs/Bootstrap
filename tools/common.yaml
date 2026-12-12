@@ -750,8 +750,11 @@ tools:
     kind: versionmgr
     description: Go 多版本管理器（golang 条目由它落地）
     homepage: https://github.com/voidint/g
-    when: {os: [linux, darwin]}
-    path_dirs: ["~/.local/bin"]
+    when: {os: [linux, darwin, windows]}
+    # g 的两种布局都放进来：Linux/macOS 的 release 装到 ~/.local/bin；Windows 的 zip
+    # 装到 ~/.g/bin（官方 install.ps1 就是这么放的），而 g 装的 Go 在 ~/.g/go/bin
+    #（~/.g/go 是指向当前版本的目录联接，`g use` 换的是它）。
+    path_dirs: ["~/.local/bin", "~/.g/bin", "~/.g/go/bin"]
     verify: {command: g, version_args: [--version], version_regex: '(?P<v>\d+\.\d+\.\d+)'}
     install:
       # 官方 release 用 sha256sum.txt（不是 goreleaser 默认的 checksums.txt）
@@ -763,6 +766,15 @@ tools:
           # 实测：归档里只有 ./g 一个条目，没有外层目录。
           binary: g
           dest: "~/.local/bin"
+      - via: release
+        when: {os: [windows], arch: [amd64, arm64]}
+        params:
+          repo: voidint/g
+          # 实测 v1.8.0：Windows 产物是 zip（单条目 g.exe），sha256sum.txt 里
+          # 也有 windows-amd64/arm64 两行；官方 install.ps1 把它解到 ~/.g/bin。
+          asset: "g{{version}}.{{os}}-{{arch}}.zip"
+          binary: g
+          dest: "~/.g/bin"
       - via: brew
         when: {os: [darwin]}
         params: {formula: g}
@@ -893,7 +905,7 @@ tools:
     kind: runtime
     description: Go 工具链（由 g 管理）
     homepage: https://go.dev/dl/
-    when: {os: [linux, darwin]}
+    when: {os: [linux, darwin, windows]}
     depends_on: [g]
     verify:
       command: go

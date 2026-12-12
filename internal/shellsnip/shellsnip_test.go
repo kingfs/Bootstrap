@@ -242,8 +242,14 @@ func TestDetectRCFile(t *testing.T) {
 		{"pwsh unix", "linux", "pwsh", home, blank, none, "/home/kingfs/.config/powershell/Microsoft.PowerShell_profile.ps1"},
 		// windows 用例刻意用 windows 形状的 home 与反斜杠期望值：
 		// 断言必须只取决于目标平台，而不是"跑测试的机器"（CI 的 Windows 任务会跑同一套用例）。
-		{"pwsh windows", "windows", "pwsh", `C:\Users\kingfs`, blank, none,
-			`C:\Users\kingfs\Documents\PowerShell\Microsoft.PowerShell_profile.ps1`},
+		// home 必须是一个**不存在的用户**（C:\Users\example）：真机上的 home 一旦等于
+		// 当前登录用户，"文档"目录会按注册表重定向（维护者机器就是 D:\我的文档），
+		// 用例就会跟着机器变。
+		{"pwsh windows", "windows", "pwsh", `C:\Users\example`, blank, none,
+			`C:\Users\example\Documents\PowerShell\Microsoft.PowerShell_profile.ps1`},
+		// Windows PowerShell 5.x 的 profile 在 WindowsPowerShell 目录下，与 pwsh 7+ 不同。
+		{"powershell windows", "windows", "powershell", `C:\Users\example`, blank, none,
+			`C:\Users\example\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -260,6 +266,64 @@ func TestDetectRCFile(t *testing.T) {
 	if _, err := DetectRCFile("linux", "cmd", home, blank, none); err == nil {
 		t.Error("cmd should not be resolvable to an rc file")
 	}
+}
+
+// TestToASCII：pwsh 渲染里的元信息（来源路径、渲染头）必须能降级成 ASCII，
+// 否则路径里带中文时又会踩 Windows PowerShell 5.1 的 OEM 解码坑。
+func TestToASCII(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"plain", "plain"},
+		{`C:\Users\kingfs\AppData`, `C:\Users\kingfs\AppData`},
+		{`D:\我的文档\shell`, `D:\????\shell`},
+	}
+	for _, tc := range cases {
+		if got := ToASCII(tc.in); got != tc.want {
+			t.Errorf("ToASCII(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestPwshGeneratedContentIsASCII 锁定一条真机血泪教训：pwsh 家族由 bs 生成的
+// 内容一律 ASCII。Windows PowerShell 5.1 用 OEM 代码页解码原生命令输出，
+// UTF-8 中文注释的字节错位会吞掉换行，把下一行代码并进注释，整份 profile 解析失败。
+func TestPwshGeneratedContentIsASCII(t *testing.T) {
+	assertASCII := func(name, s string) {
+		t.Helper()
+		if !isASCII(s) {
+			t.Errorf("%s 含非 ASCII 字符（Windows PowerShell 5.1 下会随机解析失败）：\n%s", name, s)
+		}
+	}
+
+	auto, err := AutoProxyContent(FamilyPwsh)
+	if err != nil {
+		t.Fatalf("AutoProxyContent: %v", err)
+	}
+	assertASCII("AutoProxyContent(pwsh)", auto)
+
+	for _, shell := range []string{"pwsh", "powershell"} {
+		comp, err := CompletionContent(FamilyPwsh, shell)
+		if err != nil {
+			t.Fatalf("CompletionContent(%s): %v", shell, err)
+		}
+		assertASCII("CompletionContent(pwsh,"+shell+")", comp)
+	}
+
+	// Render 的装饰行（片段名/来源）同样属于"聊胜于无的注释"，但绝不能带非 ASCII。
+	set := &Set{Family: FamilyPwsh, Snippets: []Snippet{
+		{Name: "10-proxy.ps1", Family: FamilyPwsh, Builtin: true, Content: "function bs { }\n"},
+		{Name: "90-user.ps1", Family: FamilyPwsh, Builtin: false, Source: `D:\我的文档\shell\pwsh\90-user.ps1`, Content: "# user\n"},
+	}}
+	assertASCII("pwsh Render()", set.Render())
+}
+
+// isASCII 报告字符串是否只含 ASCII 字符。
+func isASCII(s string) bool {
+	for _, r := range s {
+		if r > 0x7F {
+			return false
+		}
+	}
+	return true
 }
 
 // TestCompletionContent 锁定各 shell 的补全片段：语法必须是该 shell 的，

@@ -1183,13 +1183,16 @@ bs proxy add <name> --http ... --no-proxy ...   # 快速新增 profile（写用�
 - **日常新增别名/函数直接提 PR 或直接改 `tools/snippets/`**：升级 `bs` 即自动带上，不存在"这份脚本在哪台机器上"的问题。代价是片段变更要走提交（个人仓库，成本可接受）。
 - `<config>/shell/` 只用于**机器特定或敏感**内容（某台机器独有的 export、路径、私密 alias），不进仓库。
 - 文件名 `NN-name.*` 决定加载顺序（10 → 20 → 90），同序号时用户片段优先；同名文件**整体覆盖**内置（便于临时替换而不改仓库）。
+- **pwsh 片段一律 ASCII（注释也写英文）**：Windows PowerShell 5.1 用 OEM 代码页解码
+  `bs shell init pwsh` 的输出，UTF-8 中文会随机吞掉换行、把下一行并进注释、整份 profile
+  解析失败（§18.4 第 18 条）。posix/fish 片段仍可写中文。
 - `bs shell snippet list|new <name>|path` 管理用户片段（`new` 只创建空文件，编辑用 `$EDITOR` 或直接改，
   这里刻意不内置编辑器交互）；`bs shell init` 会把这些片段内容**内联渲染**进输出（所以 rc 里永远只有一行）。
 
 **命令**（均为已实现）：
 
 ```
-bs shell init [bash|zsh|fish|pwsh|cmd]     # 渲染完整受管内容（包装函数 + 片段 + PATH/代理装配）
+bs shell init [bash|zsh|fish|pwsh|powershell] # 渲染完整受管内容（包装函数 + 片段 + PATH/代理装配；cmd 没有 rc，不做受管块）
 bs shell install [--rc <file>] [--shell S] # 幂等写入 rc 的受管块；写前自动备份（--dry-run 见全局 flag）
 bs shell uninstall [--rc <file>] [--shell S]  # 精确移除受管块（块外内容零改动）
 bs shell status [--rc <file>] [--shell S]  # 受管块是否存在、内容是否与当前 bs 一致
@@ -1433,7 +1436,7 @@ type Platform struct {
     Arch      string   // amd64 | arm64
     Distro    string   // ubuntu/debian/fedora/arch/alpine/... (解析 /etc/os-release 的 ID)
     DistroVer string
-    Shell     string   // bash | zsh | fish | pwsh | cmd
+    Shell     string   // bash | zsh | fish | pwsh | powershell | cmd
     IsWSL     bool
     IsRoot    bool
     HasSudo   bool     // 免密或可交互
@@ -1446,6 +1449,15 @@ type Platform struct {
 - Linux：`/etc/os-release`（ID/ID_LIKE/VERSION_ID）；容器与 WSL 识别（`/.dockerenv`、`WSL_DISTRO_NAME`）。
 - macOS：`sw_vers -productVersion`（仅信息展示）；芯片经 `GOARCH`。
 - Windows：`runtime.GOOS` + PATH 中探测 winget/scoop/choco；不依赖注册表即可（增强才会读）。
+- **Windows 的 shell 判定看父进程名**（`OpenProcess` + `QueryFullProcessImageName`）：
+  `cmd.exe` → `cmd`，`powershell.exe` → `powershell`（5.x），`pwsh.exe` → `pwsh`（7+），
+  Git Bash/MSYS2 的 `bash.exe` → `bash`。**不能**用 `PSModulePath` 判断——它是机器级变量，
+  cmd 里同样非空，据此判成 PowerShell 就会渲染出 cmd 执行不了的 `$env:FOO = ...`。
+  父进程名拿不到时才退回片段设置的 `BS_SHELL`，最后才按"有 PowerShell 痕迹"兜底。
+  `powershell` 与 `pwsh` 必须分开：rc 分别落在 `<文档>\WindowsPowerShell` 与
+  `<文档>\PowerShell`，而"文档"是可能被重定向的已知文件夹（注册表
+  `User Shell Folders\Personal`；只在 `home` 等于当前登录用户的家目录时才采信，
+  沙箱/测试一律退回 `<home>\Documents`）。
 - 该结构在进程启动时就绪，作为参数显式传给下游（**不鼓励全局单例**，便于测试注入）。
 
 ---
@@ -1503,7 +1515,7 @@ env    show           显示将被装配的 PATH 条目（含来源与是否存�
 env    path [--shell S]     输出把工具目录加入 PATH 的 shell 语句（供 eval，幂等）
 env    export [--shell S]   输出 PATH + 代理的完整 shell 语句（供 eval）
 
-shell  init <bash|zsh|fish|pwsh|cmd>   输出受管块内容（片段 + bs 包装函数），供 rc 里 eval
+shell  init <bash|zsh|fish|pwsh|powershell>  输出受管块内容（片段 + bs 包装函数），供 rc 里 eval
 shell  install                          把受管块幂等写入 rc（写前备份）
 shell  uninstall                        移除受管块（块外内容字节级不变）
 shell  status                           显示受管块安装状态
@@ -1921,7 +1933,7 @@ userinfo 换成 `***`）。文件日志（`<state>/logs/<时间>-<工具>.log`�
 | 远程清单 | ADR-0002 明确不做；若将来多机同步清单痛点明显再评估 | M5+ |
 | 系统代理自动跟随 | 读取 macOS `scutil --proxy` / Windows 注册表 / Linux gsettings，让 `bs proxy` 支持 `--follow-system` | M4 |
 | `mise` 作为统一兜底 | 管理器表里已注册 `mise`（`mise install/use -g`），清单里 `golang` 也已有 `has: [mise]` 的等价路径；要不要让它接管更多语言再看 | 补清单时按需 |
-| Windows 工具清单与 `repo.root` | 首批不含（ADR-0014）：`tools/windows.yaml` 目前是占位文件，只保证能加载不报错；`D:/src` 约定与 scoop/winget 清单待单独设计 | M5+ |
+| Windows 工具清单与 `repo.root` | 首批不含（ADR-0014）：`tools/windows.yaml` 目前是占位文件，只保证能加载不报错；`D:/src` 约定与 scoop/winget 清单待单独设计。**2026-12-12 起 Go 工具链已覆盖**：`g`/`golang` 在 `common.yaml` 里加了 Windows 的 `when` 与 release 方法（zip → `~/.g/bin`，PATH 收 `~/.g/bin` + `~/.g/go/bin`），其余条目待补 | M5+ |
 | ~~`bs doctor --fix`~~ | ✅ 已实现：只修"结论明确、修法唯一"的问题（生成配置、建仓库根、装受管块）；补 PATH、清缓存这类仍然只提示——它们要么有副作用、要么该由安装动作顺带完成 | 已完成 |
 | 跨工具并行安装 | `bs tool install` 目前严格串行（依赖顺序优先）；同层无依赖的工具并行需要先解决日志与确认交互的交错问题 | 安装变慢时 |
 | ~~全局 `--timeout`~~ | ✅ 已实现：`--timeout` 给整条命令设总时限，`timeouts.*` 覆盖各环节（命令/探测/元数据/下载）；取消时杀整棵进程组 | 已完成 |
@@ -1964,6 +1976,18 @@ M3 已把上面这批接线补齐：`ui.confirm`（交互会话里可关掉确�
 `shell.auto_path` / `shell.auto_proxy` / `shell.completion`（`bs shell init` 渲染时生效，不写 rc）、
 `--interactive` / `--plain-ui`、`huh` 交互式勾选、`bs init`、`bs self-update`。
 M4 又补上了全局 `--timeout`（含 `timeouts.*` 配置与"取消时杀整棵进程组"）。
+
+第四轮（2026-12-12，Windows 真机反馈：cmd 与 PowerShell 混用、Go 由 g 管理）：
+
+| # | 位置 | 现象 | 修复 |
+|---|---|---|---|
+| 13 | `pkg/hostinfo`（`detectShell`） | Windows 上按 `PSModulePath` 非空就判成 pwsh，可它是**机器级**变量、cmd 里也有。于是 cmd 里 `bs proxy env --apply` 输出 `$env:FOO = '...'`（cmd 根本执行不了），`bs shell install` 还会把受管块写进 PowerShell 的 profile | 改为看父进程名（`cmd.exe`/`powershell.exe`/`pwsh.exe`/Git Bash 的 `bash.exe`），拿不到才退回 `BS_SHELL`，最后才用环境变量兜底（§10） |
+| 14 | `internal/shellsnip`（`DetectRCFile`） | Windows 上一律算作 `~/Documents/PowerShell/...`：Windows PowerShell 5.x 的 profile 其实在 `Documents\WindowsPowerShell`，而且"文档"被重定向（维护者机器是 `D:\我的文档`）时两者全错——受管块写进一个永远不会被加载的文件，代理开关自然"没反应" | 区分 `powershell`（5.x）与 `pwsh`（7+）；"文档"位置从注册表已知文件夹读取（仅当 `home` 就是当前登录用户的家目录，沙箱/测试退回 `<home>\Documents`，绝不写真实 profile） |
+| 15 | `tools/common.yaml` / 解压引擎 | `g`/`golang` 只声明了 `os: [linux, darwin]`，Windows 上装不了；即便加了 Windows 方法，zip 里是 `g.exe` 而清单写 `binary: g`，`FindBinary` 也找不到 | 给两者加 Windows 方法（`g{{version}}.windows-{{arch}}.zip` → `~/.g/bin`，`sha256sum.txt` 有对应行，实测 zip 只有 `g.exe` 一个条目）；`FindBinary` 在精确匹配失败后再试 `<name>.exe` |
+| 16 | `tools/snippets/pwsh/10-proxy.ps1` | 只有 `bs` 包装函数，没有 `startproxy`/`stopproxy`（POSIX 片段有）；`bs shell` 在 Windows PowerShell 5.x 上还去启动 `pwsh` | 补上两个函数与 `bsproxy`；`shellInvocation` 按 5.x/7+ 选 `powershell`/`pwsh`，dot-source 路径加引号（含空格的目录） |
+| 17 | `internal/cli/proxy.go`（`proxy env --off`） | `--off` 被实现成"apply=false 的渲染"：配置里有 `proxy.default_profile` 时，`ActiveName()` 又把它渲染出来，于是 `eval "$(bs proxy env --off)"` 之后代理仍在（真机复现：`--off` 输出的是 `$env:HTTP_PROXY = ...` 而不是清除语句） | 新增 `App.RenderProxyOff`（无条件 `proxyenv.RenderOff`），`--off` 不再走"展示当前生效代理"的路径 |
+| 18 | `tools/snippets/pwsh/*`、`internal/shellsnip`、`internal/app.ShellInit` | `bs shell install` 之后**每次开 PowerShell 都报 `Unexpected token '}'`**（行号落在片段里几个 `}` 上）。根因：Windows PowerShell 5.1 用 OEM 代码页（中文 Windows 936）解码原生命令输出，而 pwsh 受管块正是 `bs shell init pwsh \| Out-String \| Invoke-Expression`；UTF-8 中文注释被 936 解码后字节错位，会**吞掉行尾换行**，把下一行代码（`function bs {`、`if (...) {`）并进注释——`bs` 函数没定义、花括号不平衡，整份 profile 解析失败（`[Console]::OutputEncoding` 设成 936 可 100% 复现） | pwsh 家族渲染内容改为**只含 ASCII**：内置片段注释改英文（文件头写明原因），`Set.Render` 的来源行改用 `# --- name (origin) ---` 且来源路径过 `ToASCII`（配置目录本身可能带中文），`AutoProxyContent`/`CompletionContent` 的 pwsh 分支同样改英文，`ShellInit` 的渲染头按家族拆开；用户片段同样要求 ASCII（写进 docs/configuration.md）。回归测试 `TestPwshShellInitIsASCII` / `TestPwshGeneratedContentIsASCII` 机械地挡住"以后又写回中文" |
+
 `make lint`（golangci-lint，配置在 `.golangci.yml`：只保留真问题，关掉只影响风格的 `shadow`/`ST*`/`QF*`）
 与 `make vuln`（govulncheck，当前 0 个可达漏洞）已接入，但**刻意不进 `make check`**：
 一个慢一个要联网。

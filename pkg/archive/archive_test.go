@@ -197,3 +197,24 @@ func decompress(t *testing.T, data []byte) []byte {
 	}
 	return out.Bytes()
 }
+
+// TestFindBinaryWindowsExe：Windows 归档里是 g.exe，而清单里写的是逻辑名 g。
+// 找可执行文件时必须容忍这层 .exe，否则同一份清单在 Windows 上"装了个寂寞"。
+func TestFindBinaryWindowsExe(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "g.exe")
+	if err := os.WriteFile(exe, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	files := []string{exe}
+
+	if got, ok := FindBinary(files, "g"); !ok || got != exe {
+		t.Errorf("FindBinary(g) = %q, %v；应当匹配到 g.exe", got, ok)
+	}
+	if _, ok := FindBinary(files, "g.exe"); !ok {
+		t.Error("显式写 .exe 时也应当匹配")
+	}
+	if _, ok := FindBinary(files, "other"); ok {
+		t.Error("名字不匹配时不该命中")
+	}
+}

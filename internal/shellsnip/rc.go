@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/kingfs/Bootstrap/pkg/fsx"
+	"github.com/kingfs/Bootstrap/pkg/hostinfo"
 )
 
 // 受管块标记。只识别这两个标记之间的内容，块外字节级不动（docs/design.md §16）。
@@ -152,7 +153,18 @@ func DetectRCFile(goos, shell, home string, getenv func(string) string, exists f
 		return join(base, "fish", "conf.d", "bootstrap.fish"), nil
 	case FamilyPwsh:
 		if goos == "windows" {
-			return join(home, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1"), nil
+			// Windows 上两种 PowerShell 的 profile 目录不同，别混：
+			//   powershell（5.x，系统自带）→ Documents\WindowsPowerShell
+			//   pwsh（7+）                  → Documents\PowerShell
+			// 而且"文档"本身是已知文件夹、可能被用户/OneDrive 重定向到别的盘，
+			// 所以位置问 hostinfo，而不是拿 home 拼一个 ~/Documents 出来。
+			dir := "PowerShell"
+			// 注意不能拿 normalizeShellName 判断：它会把 powershell 归一成 pwsh
+			//（两者片段内容一样），而 rc 目录恰好是它们必须分开的地方。
+			if strings.EqualFold(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(shell)), ".exe"), "powershell") {
+				dir = "WindowsPowerShell"
+			}
+			return join(hostinfo.DocumentsDir(goos, home), dir, "Microsoft.PowerShell_profile.ps1"), nil
 		}
 		base := getenv("XDG_CONFIG_HOME")
 		if base == "" {
