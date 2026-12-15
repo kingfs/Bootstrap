@@ -353,7 +353,7 @@ func TestInitWizardBackFromManualPick(t *testing.T) {
 	}
 }
 
-// TestInitWizardBackFromProfilePick 里"选一个套装"是另一条子菜单，返回同样要回上一级。
+// TestInitWizardBackFromProfilePick 里"选套装"是另一条子菜单，返回同样要回上一级。
 func TestInitWizardBackFromProfilePick(t *testing.T) {
 	a := initApp(t)
 	addFakeManager(t, a)
@@ -361,8 +361,8 @@ func TestInitWizardBackFromProfilePick(t *testing.T) {
 	p := &fakePrompter{
 		interactive: true,
 		selects:     []string{"profile", "none"},
-		// 第 1 次（想怎么装）正常，第 2 次（选套装）按返回，第 3 次（想怎么装）正常。
-		selectErrs: []error{nil, ui.ErrBack},
+		// 第 1 次（想怎么装）正常，套装多选按返回，第 2 次（想怎么装）正常。
+		multiErrs: []error{ui.ErrBack},
 	}
 	res, err := a.Init(context.Background(), InitOptions{Prompter: p, AssumeYes: true})
 	if err != nil {
@@ -371,14 +371,14 @@ func TestInitWizardBackFromProfilePick(t *testing.T) {
 	if res.Mode != SelectionSkipped {
 		t.Fatalf("返回后改选「先不装工具」应当生效：mode=%s", res.Mode)
 	}
-	if len(p.selectSeen) != 3 {
-		t.Fatalf("应当问 3 次单选（想怎么装 → 选套装 → 想怎么装），实际 %d 次", len(p.selectSeen))
+	if len(p.selectSeen) != 2 {
+		t.Fatalf("应当问 2 次单选（想怎么装 → 想怎么装），实际 %d 次", len(p.selectSeen))
 	}
 	if len(p.selects) != 0 {
-		t.Errorf("第 3 次单选应当用掉第二个答案，还剩 %v", p.selects)
+		t.Errorf("第 2 次单选应当用掉第二个答案，还剩 %v", p.selects)
 	}
-	if !p.selectSeen[1].Back {
-		t.Error("「选一个套装」是子菜单，必须开 Back")
+	if len(p.multiSeen) != 1 || !p.multiSeen[0].Back {
+		t.Error("「选套装」是子菜单，必须开 Back")
 	}
 }
 
@@ -390,15 +390,16 @@ func TestInitInteractiveProfileFlow(t *testing.T) {
 	// shell 受管块不再问一句，直接写（用户实测反馈：bs 自己维护的那段没必要征求同意）。
 	p := &fakePrompter{
 		interactive: true,
-		selects:     []string{"profile", "tiny"},
+		selects:     []string{"profile"},
+		multis:      [][]string{{"tiny"}},
 		confirms:    []bool{true},
 	}
 	res, err := a.Init(context.Background(), InitOptions{Prompter: p})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if res.Mode != SelectionProfile || res.Profile != "tiny" {
-		t.Fatalf("mode=%s profile=%s, want profile/tiny", res.Mode, res.Profile)
+	if res.Mode != SelectionProfile || res.Profile != "tiny" || len(res.Profiles) != 1 || res.Profiles[0] != "tiny" {
+		t.Fatalf("mode=%s profiles=%v, want profile/tiny", res.Mode, res.Profiles)
 	}
 	if res.Report == nil || res.Report.Failed() != nil {
 		t.Fatalf("应当装成功：%+v", res.Report)
@@ -446,7 +447,7 @@ func TestInitCancelOnConfirmDoesNothing(t *testing.T) {
 	addFakeManager(t, a)
 
 	p := &fakePrompter{interactive: true, confirms: []bool{false}}
-	res, err := a.Init(context.Background(), InitOptions{Prompter: p, Profile: "tiny"})
+	res, err := a.Init(context.Background(), InitOptions{Prompter: p, Profiles: []string{"tiny"}})
 	if !errors.Is(err, ui.ErrCancelled) {
 		t.Fatalf("err = %v, want ErrCancelled", err)
 	}
@@ -475,7 +476,7 @@ func TestInitDryRunPlansConfigButWritesNothing(t *testing.T) {
 	res, err := a.Init(context.Background(), InitOptions{
 		Prompter:  ui.NonInteractive{},
 		AssumeYes: true,
-		Profile:   "base",
+		Profiles:  []string{"base"},
 	})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -516,7 +517,7 @@ func TestInitCreatesConfigWhenMissing(t *testing.T) {
 		interactive: true,
 		confirms:    []bool{true, false},
 	}
-	res, err := a.Init(context.Background(), InitOptions{Prompter: p, Profile: "tiny"})
+	res, err := a.Init(context.Background(), InitOptions{Prompter: p, Profiles: []string{"tiny"}})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -643,7 +644,7 @@ func TestInitUnknownShellSkipsShellIntegration(t *testing.T) {
 	res, err := a.Init(context.Background(), InitOptions{
 		Prompter:     ui.NonInteractive{},
 		AssumeYes:    true,
-		Profile:      "tiny",
+		Profiles:     []string{"tiny"},
 		ShellInstall: &yes,
 	})
 	if err != nil {
@@ -670,7 +671,7 @@ func TestInitUnsupportedShellSkipsShellIntegration(t *testing.T) {
 	res, err := a.Init(context.Background(), InitOptions{
 		Prompter:  ui.NonInteractive{},
 		AssumeYes: true,
-		Profile:   "tiny",
+		Profiles:  []string{"tiny"},
 	})
 	if err != nil {
 		t.Fatalf("自动识别出不支持的 shell 不该让 init 失败：%v", err)
@@ -683,7 +684,7 @@ func TestInitUnsupportedShellSkipsShellIntegration(t *testing.T) {
 	if _, err := a.Init(context.Background(), InitOptions{
 		Prompter:     ui.NonInteractive{},
 		AssumeYes:    true,
-		Profile:      "tiny",
+		Profiles:     []string{"tiny"},
 		ShellInstall: &yes,
 	}); err == nil {
 		t.Error("显式要求装受管块却遇到不支持的 shell 时，应当报错而不是悄悄跳过")
@@ -698,7 +699,7 @@ func TestInitShellInstallOptIn(t *testing.T) {
 	res, err := a.Init(context.Background(), InitOptions{
 		Prompter:     ui.NonInteractive{},
 		AssumeYes:    true,
-		Profile:      "tiny",
+		Profiles:     []string{"tiny"},
 		ShellInstall: &yes,
 	})
 	if err != nil {
@@ -768,7 +769,7 @@ func TestInitNoShellTouchesNothing(t *testing.T) {
 	res, err := a.Init(context.Background(), InitOptions{
 		Prompter:     ui.NonInteractive{},
 		AssumeYes:    true,
-		Profile:      "tiny",
+		Profiles:     []string{"tiny"},
 		ShellInstall: &no,
 	})
 	if err != nil {
@@ -813,9 +814,15 @@ func TestProfileNamesSortedAndOptions(t *testing.T) {
 	if strings.Join(names, ",") != "base,tiny" {
 		t.Errorf("ProfileNames = %v, want [base tiny]", names)
 	}
-	opts := profileOptions(names)
+	opts, err := a.profileOptions()
+	if err != nil {
+		t.Fatalf("profileOptions: %v", err)
+	}
 	if len(opts) != 2 || opts[0].Value != "base" || opts[0].Display() != "base" {
 		t.Errorf("profileOptions = %+v", opts)
+	}
+	if !opts[0].Selected {
+		t.Error("配置里的默认套装应当预先勾上")
 	}
 }
 

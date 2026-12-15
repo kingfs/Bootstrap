@@ -9,7 +9,7 @@
 M1–M4 已完成（`bs init` 一把梭 + 自更新；以及 `--timeout`、`-i` 勾选、下载断点续传、
 `bs doctor --fix`、`config get|set|edit`、`tool upgrade --all`、`make lint`/`make vuln`、
 `make docker-matrix` 裸机矩阵、`make release-check` 发布彩排、GitHub 镜像前缀）。
-现在处于 M5：按 stack 持续补清单，尚未做的主要是 Windows 清单（见 §10）。
+现在处于 M5：按 stack 持续补清单；Windows 的 base 已补齐，其余 stack 与真机验证仍待补（见 §10）。
 
 - 语言：Go（版本见 `go.mod`），命令框架 cobra + 配置 viper
 - 支持平台：Linux / macOS / Windows；Linux 与 macOS 的 `amd64`、`arm64` 都必须可用
@@ -241,11 +241,15 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
 
 ## 10. 已知未完成项
 
-- **Windows 工具清单仍在补**（`tools/windows.yaml` 为空，ADR-0014）：只保证能加载、不报错。
-  跨平台条目现在已经能声明 Windows（`when: {os: [..., windows]}` + 单独的 `via: release` 方法），
-  `g`/`golang` 就是这么落地的：zip 里是 `g.exe` 而清单写 `binary: g`（`FindBinary` 会再试
-  `<name>.exe`），装到 `~/.g/bin`，PATH 收 `~/.g/bin` 与 `~/.g/go/bin`（g 的 Go 在 `~/.g/go`
-  这个 junction 后面）。`bs tool plan g golang` 在 Windows 上是验证这条路的最快方式。
+- **Windows 工具清单仍在补**：`base` 日常套装的 14 个工具已在 Windows 上可用
+  （13 个补了 `winget` 方法，`tree` 用系统自带的 `tree.com`；`tmux`/`htop`/`ncdu` 在工具层用
+  `when: {os: [linux, darwin]}` 明确标为不适用），但其余 stack 仍待补。跨平台条目要声明
+  Windows 时用 `when: {os: [..., windows]}` + 单独的 `via` 方法；`g`/`golang` 走的是
+  `via: release`：zip 里是 `g.exe` 而清单写 `binary: g`（`FindBinary` 会再试
+  `<name>.exe`），装到 `~/.g/bin`，PATH 收 `~/.g/bin` 与 `~/.g/go/bin`（g 的 Go 在
+  `~/.g/go` 这个 junction 后面）。`bs tool plan g golang` 在 Windows 上是验证这条路的最快方式。
+  **Windows 真机上的 `bs init`/winget 安装还没有端到端验证**；改动清单后至少跑
+  `bs tool manifest validate --os windows`，并记得用户在真机上验证。
 - **Windows 的 shell 判定只看父进程名**（`pkg/hostinfo` 的 `detectWindowsShell`）：`PSModulePath`
   是机器级变量，cmd 里也有，用它判断会让 cmd 拿到 `$env:FOO = ...` 这种执行不了的语句。
   `powershell`（5.x）与 `pwsh`（7+）必须分开：rc 分别在 `<文档>\WindowsPowerShell` 与
@@ -306,11 +310,14 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
   是想当然写错的）：`app.extraPathDirs` 与 `install.OSEnv.searchDirs` 必须一致；`install.OSEnv.Run`
   还要用同一套规则把命令名解析成绝对路径，否则"本次运行里刚装出来的管理器/runtime"
   （`g install` 之后紧接着 `gopls` 的 `go install`）跑不起来。
-- `bs tool install -i` 的"想怎么选工具？"菜单（`app.PickToolsScoped`）：按套装（整套装安装 /
-  组内勾选）、按技术栈、全部、只补缺失。**只在"安装"且没给
+- `bs tool install -i` 的"想怎么选工具？"菜单（`app.PickToolsScoped`）：按套装（套装可多选，
+  整套装安装 / 组内勾选）、按技术栈、全部、只补缺失。**只在"安装"且没给
   `--profile/--stack/--kind/--tag/--missing` 时出现**——已经圈定范围还多问一层是噪音；
   `upgrade`/`uninstall` 的默认勾选规则不同，也保持原来的扁平勾选器。子菜单都支持"返回上一步"
-  （`ui.ErrBack`），选错不必 Ctrl-C 重跑整条命令。
+  （`ui.ErrBack`），选错不必 Ctrl-C 重跑整条命令。**`--profile` 可重复/逗号分隔，多个套装取并集
+  并按 id 去重；同一个工具无论被几个套装（含 extends）命中，只进候选和计划一次**；其它维度
+  （`--stack`/`--kind`/`--tag`/`--missing`）仍是在这个并集上继续筛选。改这块别只测单套装，
+  至少测一次 `base` + `golang`（golang extends base）这种重叠组合，防止去重逻辑回退。
 - `via: release` 的卸载只覆盖"单个可执行文件 + 清单里的软链"：`params.extract: true`（整包解压型，
   如 uv/gradle）与含 `{{version}}` 的 dest/binary/软链路径会明确报「不支持」并给出要手工删的目录。
   根治要记录"安装时写了哪些文件"（design §18.3）；在那之前**不要**为了让某条清单能卸载而递归删目录。
@@ -397,7 +404,12 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
   - 假命令在 Windows 上只能写成 `.cmd`（`writeFakeCmd` / `pkg/cmdx` 的测试已这么做）；
     但"裸命令名 + 设置了 `cmd.Dir`"时 Go 的解析路径与 PATH 查找不同，
     需要真机调试，别在本地靠猜改这部分断言。
-  - `scripts/smoke.ps1` 的断言数远少于 `smoke.sh`（Windows 清单本身也没写，见上）。
+  - `scripts/smoke.ps1` 的断言数远少于 `smoke.sh`；Windows 的 `base` 工具虽已补清单，但
+    还没有真机安装测试，改动 `install/osenv.go` 的 Windows PATH 刷新逻辑时尤其要真机验。
+  - `install.OSEnv.Run` 在 Windows 上跑完 `winget`/`scoop`/`choco` 后会调用
+    `refreshWindowsPath`（读机器级/用户级注册表 PATH 并合并到当前进程，另补 winget Links、
+    scoop shims、choco bin）。**不要删掉它**：不刷新的话安装后的复核会把刚装好的工具判成
+    missing；也不要简单地用注册表 PATH 整个替换当前 PATH，bs 自己的临时目录/extra_path 会丢。
 - **macOS 的 `/bin/bash` 是 3.2**：脚本里变量展开必须写 `${var}`，不能 `$var` 紧跟非 ASCII 字符
   （`$code）` 会被当成变量名，报 `unbound variable`）。CI 的 ubuntu 用 bash 5 看不出来。
 - **发布前跑 `make release-check`**（`scripts/release-check.sh`）：它不碰 GitHub，把 `dist/` 摆成

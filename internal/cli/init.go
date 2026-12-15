@@ -20,7 +20,7 @@ import (
 // 看环境 → （缺配置就生成）→ 选工具 → 看计划 → 确认 → 安装 → 可选接管 shell。
 func (rt *Runtime) initCmd() *cobra.Command {
 	var (
-		profile     string
+		profiles    []string
 		toolList    []string
 		missingOnly bool
 		withShell   bool
@@ -36,7 +36,7 @@ func (rt *Runtime) initCmd() *cobra.Command {
 【交互式】有终端时逐项问你，全程全屏界面（Ctrl-C 取消；取消不算失败，退出码 0）：
   1. 仓库根目录 —— 显示当前默认值，回车沿用，也可以直接改成别的路径；
   2. 代理地址   —— 可留空（留空＝不设置/不修改）；
-  3. 装哪些工具 —— 按套装 / 只补缺失 / 手工勾选 / 先不装，随时可以选"先不装"。
+  3. 装哪些工具 —— 按套装（可多选，同一个工具只处理一次）/ 只补缺失 / 手工勾选 / 先不装。
      子菜单（选套装 / 手工勾选）里按 Shift+Tab 退回上一级，纯文本界面按 b。
   收尾把 bs 受管块写进 shell 启动文件（不再问一句），并提示 source 一下让它生效。
 
@@ -46,6 +46,7 @@ func (rt *Runtime) initCmd() *cobra.Command {
 
   bs init --yes                          # 全自动：默认套装 + 现有仓库根/代理
   bs init --yes --profile full           # 指定套装
+  bs init --yes --profile base,golang    # 一次选多个套装（并集去重）
   bs init --yes --tools golang,ripgrep   # 只装这几个
   bs init --yes --missing-only           # 只补当前缺的
   bs init --no-tools --yes               # 只做准备（配置/仓库根/受管块），不装工具
@@ -71,18 +72,18 @@ func (rt *Runtime) initCmd() *cobra.Command {
 			if withShell && noShell {
 				return usageErrf("--with-shell 与 --no-shell 不能同时使用")
 			}
-			if missingOnly && (profile != "" || len(toolList) > 0) {
+			if missingOnly && (len(profiles) > 0 || len(toolList) > 0) {
 				return usageErrf("--missing-only 不能与 --profile/--tools 同时使用（它们已经明确了要装什么）")
 			}
-			if profile != "" && len(toolList) > 0 {
+			if len(profiles) > 0 && len(toolList) > 0 {
 				// 以前是"tools 赢、profile 被静默忽略"，写错的人只会觉得"套装没生效"。
 				return usageErrf("--profile 与 --tools 不能同时使用（一个说按套装装，一个说只装这几个）")
 			}
-			if noTools && (profile != "" || len(toolList) > 0 || missingOnly) {
+			if noTools && (len(profiles) > 0 || len(toolList) > 0 || missingOnly) {
 				return usageErrf("--no-tools 表示不装任何工具，不能与 --profile/--tools/--missing-only 同时使用")
 			}
 			opt := app.InitOptions{
-				Profile:     profile,
+				Profiles:    profiles,
 				Tools:       splitList(toolList),
 				MissingOnly: missingOnly,
 				NoTools:     noTools,
@@ -135,7 +136,8 @@ func (rt *Runtime) initCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&profile, "profile", "", "用哪个套装（默认：配置里的 tool.default_profile，交互时可改选）")
+	cmd.Flags().StringSliceVar(&profiles, "profile", nil,
+		"用哪个套装（可重复/逗号分隔，多个取并集；默认：配置里的 tool.default_profile）")
 	cmd.Flags().StringSliceVar(&toolList, "tools", nil, "只处理这些工具（逗号分隔，可重复）")
 	cmd.Flags().BoolVar(&missingOnly, "missing-only", false, "只处理当前缺失的工具")
 	cmd.Flags().BoolVar(&noTools, "no-tools", false, "只做环境准备（配置/仓库根/受管块），不安装任何工具")

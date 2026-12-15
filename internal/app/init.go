@@ -71,9 +71,10 @@ const (
 
 // InitOptions 控制 `bs init` 的行为。
 type InitOptions struct {
-	// Profile 显式指定套装；为空时交互式向导会问、非交互式回退到配置的默认套装。
-	Profile string
-	// Tools 显式指定工具 id（优先于 Profile，也不再提问选工具）。
+	// Profiles 显式指定套装（多个取并集）；为空时交互式向导会问、
+	// 非交互式回退到配置的默认套装。
+	Profiles []string
+	// Tools 显式指定工具 id（优先于 Profiles，也不再提问选工具）。
 	Tools []string
 	// MissingOnly 为真时自动只选"当前缺失"的工具（给已有机器"补缺"用）。
 	MissingOnly bool
@@ -118,10 +119,12 @@ type InitSetup struct {
 
 // InitResult 是 `bs init` 的结构化结果。
 type InitResult struct {
-	Overview InitOverview        `json:"overview"`
-	Setup    InitSetup           `json:"setup"`
-	Mode     InitSelectionMode   `json:"selection_mode"`
+	Overview InitOverview      `json:"overview"`
+	Setup    InitSetup         `json:"setup"`
+	Mode     InitSelectionMode `json:"selection_mode"`
+	// Profile 保留给旧脚本：只选了一个套装时等于 Profiles[0]；多选时为空。
 	Profile  string              `json:"profile,omitempty"`
+	Profiles []string            `json:"profiles,omitempty"`
 	Tools    []string            `json:"tools"`
 	Plan     install.Plan        `json:"plan"`
 	Report   *install.Report     `json:"report,omitempty"`
@@ -256,23 +259,26 @@ func (a *App) Init(ctx context.Context, opt InitOptions) (InitResult, error) {
 		return res, a.finishInit(opt, &res)
 	}
 
-	ids, profile, mode, err := a.chooseInitTools(ctx, opt, overview)
+	ids, profiles, mode, err := a.chooseInitTools(ctx, opt, overview)
 	if err != nil {
 		return res, err
 	}
-	res.Mode, res.Profile, res.Tools = mode, profile, ids
+	res.Mode, res.Profiles, res.Tools = mode, profiles, ids
+	if len(profiles) == 1 {
+		res.Profile = profiles[0]
+	}
 	if mode == SelectionSkipped {
 		res.SkipTools = true
 		return res, a.finishInit(opt, &res)
 	}
 
-	if len(ids) == 0 && profile == "" {
+	if len(ids) == 0 && len(profiles) == 0 {
 		// 没有任何要处理的工具（例如"只补缺失"时一个都不缺）：不是错误。
 		res.Mode = SelectionNone
 		return res, a.finishInit(opt, &res)
 	}
 
-	plan, err := a.ToolPlan(ctx, ids, profile, install.OpInstall)
+	plan, err := a.ToolPlan(ctx, ids, profiles, install.OpInstall)
 	if err != nil {
 		return res, err
 	}
@@ -477,29 +483,28 @@ func (a *App) finishInit(opt InitOptions, res *InitResult) error {
 //
 // 优先级：显式 id > 显式套装 > MissingOnly > 交互式向导 > 配置里的默认套装。
 // 只在"真的能问"时才调用 Prompter，非交互环境下绝不阻塞。
-func (a *App) chooseInitTools(ctx context.Context, opt InitOptions, overview InitOverview) (ids []string, profile string, mode InitSelectionMode, err error) {
+func (a *App) chooseInitTools(ctx context.Context, opt InitOptions, overview InitOverview) (ids []string, profiles []string, mode InitSelectionMode, err error) {
 	if len(opt.Tools) > 0 {
-		return opt.Tools, "", SelectionGiven, nil
+		return opt.Tools, nil, SelectionGiven, nil
 	}
-	if opt.Profile != "" {
-		return nil, opt.Profile, SelectionProfile, nil
+	if profiles := trimProfiles(opt.Profiles); len(profiles) > 0 {
+		return nil, profiles, SelectionProfile, nil
 	}
 	if opt.MissingOnly {
 		missing, err := a.missingIDs(ctx)
 		if err != nil {
-			return nil, "", "", err
+			return nil, nil, "", err
 		}
-		return missing, "", SelectionMissing, nil
+		return missing, nil, SelectionMissing, nil
 	}
 	if !opt.Prompter.Interactive() || opt.Auto {
 		// 非交互（或 --yes 这种"全自动"）：用配置的默认套装，行为可预测。
-		return nil, a.Cfg.Tool.DefaultProfile, SelectionProfile, nil
+		if def := strings.TrimSpace(a.Cfg.Tool.DefaultProfile); def != "" {
+			return nil, []string{def}, SelectionProfile, nil
+		}
+		return nil, nil, SelectionNone, nil
 	}
 
-	names, err := a.ProfileNames()
-	if err != nil {
-		return nil, "", "", err
-	}
 	// 这一层是"菜单套菜单"：手工勾选与选套装都是从"想怎么装？"进去的子菜单，
 	// 所以两者都允许返回上一步（ui.ErrBack）——回到"想怎么装？"重选，
 	// 而不是让用户除了 Ctrl-C 重跑整条命令就别无他法（用户实测反馈）。
@@ -509,42 +514,48 @@ func (a *App) chooseInitTools(ctx context.Context, opt InitOptions, overview Ini
 				overview.OS, overview.Arch, overview.Tools.Applicable, overview.Tools.Installed, overview.Tools.Missing),
 			Default: "profile",
 		}, []ui.Option{
-			{Value: "profile", Label: "按套装快速开始", Hint: "推荐；默认套装 " + a.Cfg.Tool.DefaultProfile},
+			{Value: "profile", Label: "按套装快速开始", Hint: "推荐；可多选，默认套装 " + a.Cfg.Tool.DefaultProfile},
 			{Value: "missing", Label: "只补缺失的工具", Hint: fmt.Sprintf("%d 个", overview.Tools.Missing)},
 			{Value: "manual", Label: "手工挑选", Hint: "逐个勾选"},
 			{Value: "none", Label: "先不装工具", Hint: "只配好环境，之后随时 bs tool install"},
 		})
 		if err != nil {
-			return nil, "", "", err
+			return nil, nil, "", err
 		}
 		switch entry {
 		case "none":
-			return nil, "", SelectionSkipped, nil
+			return nil, nil, SelectionSkipped, nil
 		case "missing":
 			missing, err := a.missingIDs(ctx)
 			if err != nil {
-				return nil, "", "", err
+				return nil, nil, "", err
 			}
-			return missing, "", SelectionMissing, nil
+			return missing, nil, SelectionMissing, nil
 		case "manual":
 			ids, err := a.pickTools(ctx, opt, overview)
 			if errors.Is(err, ui.ErrBack) {
 				continue
 			}
-			return ids, "", SelectionManual, err
+			return ids, nil, SelectionManual, err
 		default:
-			profile, err := opt.Prompter.Select(ui.Question{
-				Title:   "选一个套装",
-				Default: a.Cfg.Tool.DefaultProfile,
-				Back:    true,
-			}, profileOptions(names))
+			options, err := a.profileOptions()
+			if err != nil {
+				return nil, nil, "", err
+			}
+			profiles, err := opt.Prompter.MultiSelect(ui.MultiSelect{
+				Title:       "选套装（可多选）",
+				Description: "多个套装取并集；同一个工具只出现/处理一次",
+				Options:     options,
+				MinSelected: 1,
+				Back:        true,
+			})
 			if errors.Is(err, ui.ErrBack) {
 				continue
 			}
 			if err != nil {
-				return nil, "", "", err
+				return nil, nil, "", err
 			}
-			return nil, profile, SelectionProfile, nil
+			return nil, profiles, SelectionProfile, nil
 		}
 	}
 }
@@ -586,12 +597,28 @@ func (a *App) ProfileNames() ([]string, error) {
 	return loaded.ProfileNames(), nil
 }
 
-func profileOptions(names []string) []ui.Option {
+// profileOptions 返回可多选的套装列表，并把配置里的默认套装预先勾上。
+//
+// 带描述是给"选工具集"用的：只看名字（尤其是 full/base/golang 这些扩展关系）很难判断
+// 哪个才是自己要的那一组；默认预勾让"回车＝用默认套装"这条老路径保持顺手，想加别的
+// 套装再补选即可。
+func (a *App) profileOptions() ([]ui.Option, error) {
+	loaded, err := a.LoadedManifest()
+	if err != nil {
+		return nil, err
+	}
+	names := loaded.ProfileNames()
 	out := make([]ui.Option, 0, len(names))
 	for _, n := range names {
-		out = append(out, ui.Option{Value: n, Label: n})
+		p := loaded.Profiles[n]
+		out = append(out, ui.Option{
+			Value:    n,
+			Label:    n,
+			Hint:     strings.TrimSpace(p.Description),
+			Selected: n == strings.TrimSpace(a.Cfg.Tool.DefaultProfile),
+		})
 	}
-	return out
+	return out, nil
 }
 
 // askYes 统一"要不要"的问法：AssumeYes 直接放行；问不了时把 ui.ErrNotInteractive

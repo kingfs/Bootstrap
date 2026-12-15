@@ -155,7 +155,9 @@ func TestToolRowsFilters(t *testing.T) {
 		{"kind", ToolListOptions{NoProbe: true, Kind: "versionmgr"}, []string{"g"}},
 		{"tag", ToolListOptions{NoProbe: true, Tags: []string{"runtime"}}, []string{"golang"}},
 		{"search", ToolListOptions{NoProbe: true, Search: "监视"}, []string{"btop"}},
-		{"profile", ToolListOptions{NoProbe: true, Profile: "extra"}, []string{"g", "golang", "btop"}},
+		{"profile", ToolListOptions{NoProbe: true, Profiles: []string{"extra"}}, []string{"g", "golang", "btop"}},
+		// 多个套装取并集；extra 已经 extends base，同一个工具不能出现两次。
+		{"profiles union dedupe", ToolListOptions{NoProbe: true, Profiles: []string{"extra", "base"}}, []string{"g", "golang", "btop"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,8 +172,91 @@ func TestToolRowsFilters(t *testing.T) {
 	}
 
 	// 未知 profile 要报错（提示可用名字），而不是静默返回空
-	if _, err := a.ToolRows(ctx, ToolListOptions{NoProbe: true, Profile: "nope"}); err == nil {
+	if _, err := a.ToolRows(ctx, ToolListOptions{NoProbe: true, Profiles: []string{"nope"}}); err == nil {
 		t.Error("unknown profile must fail")
+	}
+}
+
+// TestWindowsBaseProfile：交叉校验通过后，Windows 上的 base 套装应该只留下
+// 真正有 Windows 安装方式的工具；tmux/htop/ncdu 明确标成不适用（而不是带着空方法链出现）。
+func TestWindowsBaseProfile(t *testing.T) {
+	a, _ := newTestApp(t)
+	a.GOOSOverride = "windows"
+	if _, err := a.ValidateManifest(); err != nil {
+		t.Fatalf("Windows 清单校验失败：%v", err)
+	}
+	rows, err := a.ToolRows(context.Background(), ToolListOptions{
+		Profiles: []string{"base"},
+		NoProbe:  true,
+	})
+	if err != nil {
+		t.Fatalf("ToolRows: %v", err)
+	}
+	want := []string{
+		"git", "jq", "ripgrep", "fzf", "zoxide", "btop", "duf", "tree",
+		"direnv", "shellcheck", "git-delta", "neovim", "lazygit", "httpie",
+	}
+	if got := rowIDs(rows); !equalStrings(got, want) {
+		t.Fatalf("Windows base 候选 = %v, want %v", got, want)
+	}
+	loaded, err := a.LoadedManifest()
+	if err != nil {
+		t.Fatalf("LoadedManifest: %v", err)
+	}
+	env := manifestEnv(a.installEnv())
+	for _, row := range rows {
+		if row.ID == "tree" {
+			// tree 在 Windows 上用系统自带的 tree.com，没有安装方式也是已装。
+			continue
+		}
+		tool, ok := loaded.ByID(row.ID)
+		if !ok {
+			t.Fatalf("row %s 不在清单里", row.ID)
+		}
+		hasWindowsMethod := false
+		for _, m := range tool.Install {
+			if m.IsEnabled() {
+				if matched, _ := m.When.Matches(env); matched {
+					hasWindowsMethod = true
+					break
+				}
+			}
+		}
+		if !hasWindowsMethod {
+			t.Errorf("工具 %s 在 Windows 上没有任何可用安装方式（缺 when: {os: [windows]} 方法？）", row.ID)
+		}
+	}
+}
+
+// TestPickToolsScopedMultiProfileUnion：界面里一次选多个套装时整套装安装，
+// 展开结果是并集（golang 来自 base，btop 来自 extra），且不会因为 extra 继承了 base 就重复。
+func TestPickToolsScopedMultiProfileUnion(t *testing.T) {
+	a, _ := toolSandboxApp(t, testManifest)
+	p := &fakePrompter{
+		interactive: true,
+		selects:     []string{toolScopeProfile, "whole"},
+		multis:      [][]string{{"base", "extra"}},
+	}
+	ids, profiles, err := a.PickToolsScoped(context.Background(), p, ToolListOptions{}, PickOptions{})
+	if err != nil {
+		t.Fatalf("PickToolsScoped: %v", err)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("整套装安装不该返回 id 列表：%v", ids)
+	}
+	if !equalStrings(profiles, []string{"base", "extra"}) {
+		t.Fatalf("profiles = %v, want [base extra]", profiles)
+	}
+	loaded, err := a.LoadedManifest()
+	if err != nil {
+		t.Fatalf("LoadedManifest: %v", err)
+	}
+	resolved, err := a.resolveIDs(loaded, ids, profiles)
+	if err != nil {
+		t.Fatalf("resolveIDs: %v", err)
+	}
+	if !equalStrings(resolved, []string{"g", "golang", "btop"}) {
+		t.Fatalf("resolved = %v, want [g golang btop]", resolved)
 	}
 }
 
@@ -242,7 +327,7 @@ func TestToolPlanResolvesDepsAndVia(t *testing.T) {
 	addFakeBin(t, binDir, "apt-get", "#!/bin/sh\nexit 1\n")
 	addFakeBin(t, binDir, "go", "#!/bin/sh\necho 'go version go1.20.0 linux/amd64'\n")
 
-	plan, err := a.ToolPlan(context.Background(), []string{"golang"}, "", install.OpInstall)
+	plan, err := a.ToolPlan(context.Background(), []string{"golang"}, nil, install.OpInstall)
 	if err != nil {
 		t.Fatalf("ToolPlan: %v", err)
 	}
@@ -257,7 +342,7 @@ func TestToolPlanResolvesDepsAndVia(t *testing.T) {
 	// --via manager：显式的 golang 走 manager；依赖 g 不在显式集合里，
 	// 仍按自己的清单声明解析（brew），不受 --via 影响。
 	a.DefaultViaOverride = "manager"
-	plan, err = a.ToolPlan(context.Background(), []string{"golang"}, "", install.OpInstall)
+	plan, err = a.ToolPlan(context.Background(), []string{"golang"}, nil, install.OpInstall)
 	if err != nil {
 		t.Fatalf("ToolPlan: %v", err)
 	}
@@ -273,7 +358,7 @@ func TestToolPlanResolvesDepsAndVia(t *testing.T) {
 	}
 
 	// --via 指向该工具根本没有的方法 → 明确报错（不静默回落）
-	if _, err := a.ToolPlan(context.Background(), []string{"helper"}, "manager", install.OpInstall); err == nil {
+	if _, err := a.ToolPlan(context.Background(), []string{"helper"}, nil, install.OpInstall); err == nil {
 		t.Fatal("unknown via for explicit tool must fail")
 	}
 }

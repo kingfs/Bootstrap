@@ -156,7 +156,7 @@ pty: build
 	@python3 "$(ROOT)/scripts/pty-check.py" --quiet \
 		--expect-code 0 --expect-text "（dry-run：以下操作都不会被执行）" \
 		--expect-text "个需要处理" --expect-text "先不装工具" \
-		--keys ENTER ENTER ENTER ENTER -- init --dry-run
+		--keys ENTER ENTER WAIT4 ENTER ENTER -- init --dry-run
 	@# Ctrl-C 取消必须退出码 0 且提示"未做任何修改"（在第一问就取消）。
 	@python3 "$(ROOT)/scripts/pty-check.py" --quiet \
 		--expect-code 0 --expect-text "已取消，未做任何修改" \
@@ -164,7 +164,7 @@ pty: build
 	@# 工具那步可以选"先不装工具"（向下 3 次到第 4 项）：接口要可选。
 	@python3 "$(ROOT)/scripts/pty-check.py" --quiet \
 		--expect-code 0 --expect-text "已跳过工具安装" \
-		--keys ENTER ENTER DOWN DOWN DOWN ENTER -- init --dry-run
+		--keys ENTER ENTER WAIT3 DOWN DOWN DOWN ENTER -- init --dry-run
 	@# 终端变大后列表必须跟着变长：huh 自己会按新尺寸重排，但我们算出来的 Height 是
 	@# 表单启动前的常量，只能靠 WindowSizeMsg 重算（见 internal/ui/huh.go 的 listField）。
 	@# 清单现在有 90+ 个可勾选工具（按 stack+id 排序），24 行终端只看得见前 18 个，
@@ -173,14 +173,14 @@ pty: build
 	@python3 "$(ROOT)/scripts/pty-check.py" --quiet --cols 100 --rows 24 \
 		--resize 100x100 --resize-after 5.5 \
 		--expect-code 0 --expect-text "已取消" --expect-text "sccache" \
-		--keys ENTER ENTER DOWN DOWN ENTER ENTER WAIT3 CTRLC -- init --dry-run
+		--keys ENTER ENTER WAIT4 DOWN DOWN ENTER ENTER WAIT3 CTRLC -- init --dry-run
 	@# 子菜单必须能退回上一级菜单：手工挑选 → 先勾上哪些（回车用默认）→ 勾选列表里
 	@# Shift+Tab 回"想怎么装？"→ 改选"先不装工具"。
 	@# "已跳过工具安装"是判别式：没有返回键的版本会在勾选列表里把 DOWN 吃掉、直接提交，
 	@# 于是走进计划表，绝不会打这句话（返回语义见 internal/ui/huh.go 的 ErrBack/runForm）。
 	@python3 "$(ROOT)/scripts/pty-check.py" --quiet \
 		--expect-code 0 --expect-text "已跳过工具安装" --expect-text "Shift+Tab 返回上一步" \
-		--keys ENTER ENTER DOWN DOWN ENTER ENTER SHIFTTAB DOWN DOWN DOWN ENTER -- init --dry-run
+		--keys ENTER ENTER WAIT4 DOWN DOWN ENTER ENTER SHIFTTAB DOWN DOWN DOWN ENTER -- init --dry-run
 	@# "全不选"必须是**随时可用、一键生效**的：默认状态只是"缺失项勾了一部分"，
 	@# huh 自带的 ctrl+a 在这种状态下只会变成全选（用户实测反馈"没法取消全选"）。
 	@# CTRLX 清空后直接回车必须报"至少需要选择 1 个"——这句话就是"真的清空了"的判别式；
@@ -211,7 +211,7 @@ pty: build
 	@python3 "$(ROOT)/scripts/pty-check.py" --quiet --fresh \
 		--expect-code 0 --expect-text "已把 bs 受管块写进" \
 		--expect-text "source ~/.bashrc" \
-		--keys ENTER ENTER DOWN DOWN DOWN ENTER WAIT1 -- init
+		--keys ENTER ENTER WAIT8 DOWN DOWN DOWN ENTER WAIT1 -- init
 	@# 破坏性操作的确认框：只按回车必须走"默认拒绝"，绝不能悄悄开装
 	@# （duf 只是"多半没装"的普通 CLI，用来触发确认框；按 n/回车都不会真的安装）
 	@python3 "$(ROOT)/scripts/pty-check.py" --quiet \

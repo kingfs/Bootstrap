@@ -313,15 +313,34 @@ func resolveProfiles(l *Loaded) (map[string][]string, error) {
 
 // ResolveProfile 返回某个 profile 展开后的工具 id 列表（含 extends）。
 func (l *Loaded) ResolveProfile(name string) ([]string, error) {
+	return l.ResolveProfiles([]string{name})
+}
+
+// ResolveProfiles 返回多个 profile 并集展开后的工具 id 列表（含 extends）。
+//
+// 多个 profile 取**并集**并保持首次出现顺序：同一个工具可以同时属于多个套装
+// （比如 golang extends base），但只应该被选一次。调用方负责去重后的执行——
+// 这里先把 id 去重，避免后面的计划、展示与探测重复处理同一个工具。
+func (l *Loaded) ResolveProfiles(names []string) ([]string, error) {
 	all, err := resolveProfiles(l)
 	if err != nil {
 		return nil, err
 	}
-	ids, ok := all[name]
-	if !ok {
-		return nil, &UnknownProfileError{Name: name, Known: l.ProfileNames()}
+	var out []string
+	seen := map[string]bool{}
+	for _, name := range names {
+		ids, ok := all[name]
+		if !ok {
+			return nil, &UnknownProfileError{Name: name, Known: l.ProfileNames()}
+		}
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
 	}
-	return ids, nil
+	return out, nil
 }
 
 // UnknownProfileError 表示请求的 profile 不在清单里（属于用法错误，退出码 2）。

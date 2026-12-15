@@ -49,7 +49,7 @@ bs 会严格按清单里的书写顺序选择第一个可用方式，而不是�
 
 // toolFilterFlags 是列表类命令共用的过滤参数。
 type toolFilterFlags struct {
-	profile   string
+	profiles  []string
 	stack     string
 	kind      string
 	tags      []string
@@ -63,7 +63,7 @@ type toolFilterFlags struct {
 
 func (f *toolFilterFlags) bind(cmd *cobra.Command) {
 	fl := cmd.Flags()
-	fl.StringVar(&f.profile, "profile", "", "只看某个 profile 包含的工具")
+	fl.StringSliceVar(&f.profiles, "profile", nil, "只看 profile 包含的工具（可重复/逗号分隔；多个取并集）")
 	fl.StringVar(&f.stack, "stack", "", "按技术栈过滤（golang/python/nodejs/rust/cpp/base/...）")
 	fl.StringVar(&f.kind, "kind", "", "按类型过滤（runtime/versionmgr/pkgmgr/cli/devdep/service/gui/agent）")
 	fl.StringSliceVar(&f.tags, "tag", nil, "按标签过滤（可重复，需全部命中）")
@@ -77,7 +77,7 @@ func (f *toolFilterFlags) bind(cmd *cobra.Command) {
 
 func (f *toolFilterFlags) options() app.ToolListOptions {
 	return app.ToolListOptions{
-		Profile: f.profile, Stack: f.stack, Kind: f.kind, Tags: f.tags,
+		Profiles: f.profiles, Stack: f.stack, Kind: f.kind, Tags: f.tags,
 		Installed: f.installed, Missing: f.missing, Outdated: f.outdated, All: f.all,
 		Refresh: f.refresh, NoProbe: f.noProbe,
 	}
@@ -155,7 +155,7 @@ func (rt *Runtime) toolInfoCmd() *cobra.Command {
 
 // toolSelectFlags 是安装类命令共用的选择参数。
 type toolSelectFlags struct {
-	profile    string
+	profiles   []string
 	stack      string
 	kind       string
 	tags       []string
@@ -169,7 +169,7 @@ type toolSelectFlags struct {
 
 func (f *toolSelectFlags) bind(cmd *cobra.Command) {
 	fl := cmd.Flags()
-	fl.StringVar(&f.profile, "profile", "", "安装某个 profile 的全部工具")
+	fl.StringSliceVar(&f.profiles, "profile", nil, "选择 profile 的全部工具（可重复/逗号分隔；多个取并集）")
 	fl.StringVar(&f.stack, "stack", "", "安装某个技术栈的全部工具")
 	fl.StringVar(&f.kind, "kind", "", "按类型选择（runtime/versionmgr/...）")
 	fl.StringSliceVar(&f.tags, "tag", nil, "按标签选择（可重复）")
@@ -358,17 +358,17 @@ func (rt *Runtime) renderSkipped(skipped []install.Step) {
 // planFor 计算计划：-i 时先勾选；显式给了工具名就用它们；否则用手写的选择条件。
 func (rt *Runtime) planFor(cmd *cobra.Command, f toolSelectFlags, args []string, op install.Op) (install.Plan, error) {
 	ids := args
-	profile := f.profile
+	profiles := f.profiles
 	switch {
 	case f.select_:
 		if len(args) > 0 {
 			return install.Plan{}, usageErrf("--interactive 不能与显式工具名同时使用：用 --profile/--stack/--kind/--tag 缩小候选范围，再在界面里勾选")
 		}
-		picked, pickedProfile, err := rt.pickIDs(cmd, f, op)
+		picked, pickedProfiles, err := rt.pickIDs(cmd, f, op)
 		if err != nil {
 			return install.Plan{}, err
 		}
-		ids, profile = picked, pickedProfile
+		ids, profiles = picked, pickedProfiles
 	case len(ids) == 0:
 		selected, err := rt.selectIDs(cmd, f)
 		if err != nil {
@@ -376,7 +376,7 @@ func (rt *Runtime) planFor(cmd *cobra.Command, f toolSelectFlags, args []string,
 		}
 		ids = selected
 	}
-	return rt.app().ToolPlan(cmd.Context(), ids, profile, op)
+	return rt.app().ToolPlan(cmd.Context(), ids, profiles, op)
 }
 
 // pickIDs 用交互界面让用户勾选要处理的工具（`-i`）。
@@ -389,13 +389,13 @@ func (rt *Runtime) planFor(cmd *cobra.Command, f toolSelectFlags, args []string,
 // 安装且**没有**用参数圈定范围时，还会先问一句"想怎么选"（见 app.PickToolsScoped）：
 // init 的向导里一直有"按套装"的入口，tool install -i 只有一张大列表，想整组装得先记住
 // --profile 怎么拼（用户实测反馈）。返回值里的 profile 非空 = 用户选了"整套装安装"。
-func (rt *Runtime) pickIDs(cmd *cobra.Command, f toolSelectFlags, op install.Op) ([]string, string, error) {
+func (rt *Runtime) pickIDs(cmd *cobra.Command, f toolSelectFlags, op install.Op) ([]string, []string, error) {
 	if !rt.interactive() {
-		return nil, "", coded(ExitNeedsInteraction, errors.New(
+		return nil, nil, coded(ExitNeedsInteraction, errors.New(
 			"--interactive 需要终端才能勾选：换到终端里跑，或改用 --profile/--stack/--missing 等参数"))
 	}
 	opt := app.ToolListOptions{
-		Profile: f.profile, Stack: f.stack, Kind: f.kind, Tags: f.tags,
+		Profiles: f.profiles, Stack: f.stack, Kind: f.kind, Tags: f.tags,
 		Missing: f.missing, Refresh: true,
 	}
 	pick := app.PickOptions{
@@ -403,29 +403,29 @@ func (rt *Runtime) pickIDs(cmd *cobra.Command, f toolSelectFlags, op install.Op)
 		AskDefault: op == install.OpInstall,
 	}
 	if op == install.OpInstall && !f.scoped() {
-		ids, profile, err := rt.app().PickToolsScoped(cmd.Context(), rt.prompter(), opt, pick)
+		ids, profiles, err := rt.app().PickToolsScoped(cmd.Context(), rt.prompter(), opt, pick)
 		if err != nil {
-			return nil, "", toolErr(err)
+			return nil, nil, toolErr(err)
 		}
-		return ids, profile, nil
+		return ids, profiles, nil
 	}
 	ids, err := rt.app().PickTools(cmd.Context(), opt, rt.prompter(), pick)
 	if err != nil {
-		return nil, "", toolErr(err)
+		return nil, nil, toolErr(err)
 	}
-	return ids, f.profile, nil
+	return ids, f.profiles, nil
 }
 
 // scoped 报告用户是否已经用参数圈定了候选范围（圈定了就直接进勾选器，不再问"想怎么选"）。
 func (f toolSelectFlags) scoped() bool {
-	return f.profile != "" || f.stack != "" || f.kind != "" || len(f.tags) > 0 || f.missing
+	return len(f.profiles) > 0 || f.stack != "" || f.kind != "" || len(f.tags) > 0 || f.missing
 }
 
 // selectionLabel 把过滤条件说成人话，让勾选界面的标题能自解释。
 func selectionLabel(f toolSelectFlags) string {
 	parts := make([]string, 0, 5)
-	if f.profile != "" {
-		parts = append(parts, "profile="+f.profile)
+	for _, p := range f.profiles {
+		parts = append(parts, "profile="+p)
 	}
 	if f.stack != "" {
 		parts = append(parts, "stack="+f.stack)
@@ -447,11 +447,11 @@ func selectionLabel(f toolSelectFlags) string {
 
 // selectIDs 把 --stack/--kind/--tag/--missing/--profile/--all 变成一组工具 id。
 func (rt *Runtime) selectIDs(cmd *cobra.Command, f toolSelectFlags) ([]string, error) {
-	if f.stack == "" && f.kind == "" && len(f.tags) == 0 && !f.missing && f.profile == "" && !f.upgradeAll {
+	if f.stack == "" && f.kind == "" && len(f.tags) == 0 && !f.missing && len(f.profiles) == 0 && !f.upgradeAll {
 		return nil, usageErrf("请给出工具名，或使用 --profile/--stack/--kind/--missing/--all 选择")
 	}
 	opt := app.ToolListOptions{
-		Profile: f.profile, Stack: f.stack, Kind: f.kind, Tags: f.tags,
+		Profiles: f.profiles, Stack: f.stack, Kind: f.kind, Tags: f.tags,
 		Missing: f.missing, Installed: f.upgradeAll, Refresh: true,
 	}
 	rows, err := rt.app().ToolRows(cmd.Context(), opt)

@@ -899,7 +899,7 @@ func TestToolInstallInteractiveProfileScopeInstallsWholeProfile(t *testing.T) {
 	rt, out, errBuf, _ := sandboxWithManifest(t)
 	yes := true
 	rt.interactiveOverride = &yes
-	// 想怎么选（1=按套装）→ 选一个套装（extra，extends base）→ 怎么装（1=整套装安装）
+	// 想怎么选（1=按套装）→ 选套装（多选里填 extra，extends base）→ 怎么装（1=整套装安装）
 	rt.Opts.In = strings.NewReader("1\nextra\n1\n")
 
 	code, stdout, stderr := run(t, rt, "tool", "install", "-i", "--dry-run")
@@ -914,6 +914,32 @@ func TestToolInstallInteractiveProfileScopeInstallsWholeProfile(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "btop") {
 		t.Errorf("extra 套装里的 btop 应当进计划：\n%s", out.String())
+	}
+}
+
+// TestToolPlanMultipleProfilesUnion：--profile 可以给多次（或逗号分隔），
+// 多个套装取并集，同一个工具只进计划一次。
+func TestToolPlanMultipleProfilesUnion(t *testing.T) {
+	rt, out, _, _ := sandboxWithManifest(t)
+	code, stdout, stderr := run(t, rt, "tool", "plan", "--profile", "extra", "--profile", "base", "--json")
+	if code != ExitOK {
+		t.Fatalf("exit = %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	}
+	var plan install.Plan
+	if err := json.Unmarshal([]byte(stdout), &plan); err != nil {
+		t.Fatalf("plan JSON: %v\n%s", err, stdout)
+	}
+	seen := map[string]int{}
+	for _, s := range plan.Steps {
+		seen[s.ToolID]++
+	}
+	for _, id := range []string{"g", "golang", "btop"} {
+		if seen[id] != 1 {
+			t.Errorf("tool %s 应当恰好出现一次，实际 %d 次：%v", id, seen[id], plan.Order)
+		}
+	}
+	if strings.Contains(out.String(), "profile \"base\" not found") {
+		t.Fatalf("不该把 base 当作未知 profile：%s", out.String())
 	}
 }
 

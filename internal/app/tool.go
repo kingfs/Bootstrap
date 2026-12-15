@@ -27,11 +27,13 @@ import (
 
 // ToolListOptions 是 `bs tool list` 的过滤条件。
 type ToolListOptions struct {
-	Profile string
-	Stack   string
-	Kind    string
-	Tags    []string
-	Search  string
+	// Profiles 为空表示不按套装过滤；多个套装取并集（同名工具只出现一次）。
+	// 其它维度（Stack/Kind/Tags）在并集上继续取交集，即"套装内再筛选"。
+	Profiles []string
+	Stack    string
+	Kind     string
+	Tags     []string
+	Search   string
 	// Installed / Missing / Outdated 用于只看某种状态（三者互斥，按声明顺序生效）。
 	Installed bool
 	Missing   bool
@@ -159,7 +161,7 @@ func (a *App) ToolRows(ctx context.Context, opt ToolListOptions) ([]ToolRow, err
 	if err != nil {
 		return nil, err
 	}
-	selected, err := a.selectByProfile(loaded, opt.Profile)
+	selected, err := a.selectByProfiles(loaded, opt.Profiles)
 	if err != nil {
 		return nil, err
 	}
@@ -370,20 +372,17 @@ const (
 
 // PickToolsScoped 先问"想怎么选"，再按选中的范围勾工具。
 //
-// 返回的 profile 非空表示"按套装整体安装"（此时 ids 为空，由 ToolPlan 自己展开套装）；
-// 否则按 ids 处理。
+// 返回的 profiles 非空表示用户选了这些套装；如果 ids 也为空，就是"按套装整体安装"，
+// 由 ToolPlan 把多个套装的并集展开成工具；否则按 ids 处理（profiles 只是记录来源）。
 //
 // 为什么要有这一问：`bs init` 的向导里一直有"按套装快速开始"这个入口，而
 // `bs tool install -i` 只有一张 77 行的大列表——想整组装得先记住 `--profile` 怎么拼，
 // 想只装几个又得先把默认勾选清掉（用户实测反馈）。命令行已经用
 // `--profile/--stack/--kind/--tag/--missing` 圈定范围时不会走到这里（见 cli 的 pickIDs）。
-func (a *App) PickToolsScoped(ctx context.Context, p ui.Prompter, opt ToolListOptions, pick PickOptions) ([]string, string, error) {
+// 多个套装在界面里也是一次多选出来的，命中同一个工具时只保留一次。
+func (a *App) PickToolsScoped(ctx context.Context, p ui.Prompter, opt ToolListOptions, pick PickOptions) ([]string, []string, error) {
 	if p == nil {
 		p = ui.NonInteractive{}
-	}
-	names, err := a.ProfileNames()
-	if err != nil {
-		return nil, "", err
 	}
 	// 子菜单都能"返回上一步"（Shift+Tab / b）回到这一问重选——与 init 的
 	// "想怎么装？"同一个套路，用户选错了不必 Ctrl-C 重跑整条命令。
@@ -392,52 +391,58 @@ func (a *App) PickToolsScoped(ctx context.Context, p ui.Prompter, opt ToolListOp
 			Title:   "想怎么选工具？",
 			Default: toolScopeProfile,
 		}, []ui.Option{
-			{Value: toolScopeProfile, Label: "按套装", Hint: "推荐；整套装安装，或只在套装里挑几个"},
+			{Value: toolScopeProfile, Label: "按套装", Hint: "推荐；可多选，整套装安装或只在里面挑几个"},
 			{Value: toolScopeStack, Label: "按技术栈勾选", Hint: "golang / cpp / containers ..."},
 			{Value: toolScopeAll, Label: "全部工具里勾选", Hint: "挨个挑"},
 			{Value: toolScopeMissing, Label: "只补缺失的", Hint: "已装的不进候选"},
 		})
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		switch choice {
 		case toolScopeMissing:
 			scope := opt
 			scope.Missing = true
 			ids, err := a.PickTools(ctx, scope, p, pick)
-			return ids, "", err
+			return ids, nil, err
 		case toolScopeAll:
 			ids, err := a.PickTools(ctx, opt, p, pick)
-			return ids, "", err
+			return ids, nil, err
 		case toolScopeStack:
 			stacks, err := a.stackOptions(ctx, opt)
 			if err != nil {
-				return nil, "", err
+				return nil, nil, err
 			}
 			stack, err := p.Select(ui.Question{Title: "按哪个技术栈？", Back: true}, stacks)
 			if errors.Is(err, ui.ErrBack) {
 				continue
 			}
 			if err != nil {
-				return nil, "", err
+				return nil, nil, err
 			}
 			scope := opt
 			scope.Stack = stack
 			ids, err := a.PickTools(ctx, scope, p, pick)
-			return ids, "", err
+			return ids, nil, err
 		default: // 按套装
-			name, err := p.Select(ui.Question{
-				Title:   "选一个套装",
-				Default: a.Cfg.Tool.DefaultProfile,
-				Back:    true,
-			}, profileOptions(names))
+			options, err := a.profileOptions()
+			if err != nil {
+				return nil, nil, err
+			}
+			profiles, err := p.MultiSelect(ui.MultiSelect{
+				Title:       "选套装（可多选）",
+				Description: "多个套装取并集；同一个工具只出现/处理一次",
+				Options:     options,
+				MinSelected: 1,
+				Back:        true,
+			})
 			if errors.Is(err, ui.ErrBack) {
 				continue
 			}
 			if err != nil {
-				return nil, "", err
+				return nil, nil, err
 			}
-			how, err := p.Select(ui.Question{Title: "「" + name + "」怎么装？", Back: true}, []ui.Option{
+			how, err := p.Select(ui.Question{Title: "「" + strings.Join(profiles, "、") + "」怎么装？", Back: true}, []ui.Option{
 				{Value: "whole", Label: "整套装安装", Hint: "按套装一次装齐"},
 				{Value: "pick", Label: "在里面挑几个", Hint: "进勾选列表"},
 			})
@@ -445,15 +450,15 @@ func (a *App) PickToolsScoped(ctx context.Context, p ui.Prompter, opt ToolListOp
 				continue
 			}
 			if err != nil {
-				return nil, "", err
+				return nil, nil, err
 			}
 			if how == "whole" {
-				return nil, name, nil
+				return nil, profiles, nil
 			}
 			scope := opt
-			scope.Profile = name
+			scope.Profiles = profiles
 			ids, err := a.PickTools(ctx, scope, p, pick)
-			return ids, "", err
+			return ids, profiles, err
 		}
 	}
 }
@@ -586,12 +591,12 @@ func toolRowHint(r ToolRow) string {
 }
 
 // ToolPlan 计算安装/升级/卸载计划。
-func (a *App) ToolPlan(ctx context.Context, ids []string, profile string, op install.Op) (install.Plan, error) {
+func (a *App) ToolPlan(ctx context.Context, ids []string, profiles []string, op install.Op) (install.Plan, error) {
 	loaded, err := a.LoadedManifest()
 	if err != nil {
 		return install.Plan{}, err
 	}
-	ids, err = a.resolveIDs(loaded, ids, profile)
+	ids, err = a.resolveIDs(loaded, ids, profiles)
 	if err != nil {
 		return install.Plan{}, err
 	}
@@ -728,15 +733,16 @@ func (a *App) defaultVia() string {
 	return ""
 }
 
-// selectByProfile 按 profile 过滤。
+// selectByProfiles 按 profile 过滤；多个 profile 取并集，同名工具只保留一次。
 //
 // 只认显式传入的 profile：`bs tool list` 默认应该让人看到全部条目（这是
 // 查询类命令），default_profile 只影响"不指定任何选择条件时的安装行为"。
-func (a *App) selectByProfile(loaded *manifest.Loaded, profile string) ([]manifest.Tool, error) {
-	if profile == "" {
+func (a *App) selectByProfiles(loaded *manifest.Loaded, profiles []string) ([]manifest.Tool, error) {
+	profiles = trimProfiles(profiles)
+	if len(profiles) == 0 {
 		return loaded.Tools, nil
 	}
-	ids, err := loaded.ResolveProfile(profile)
+	ids, err := loaded.ResolveProfiles(profiles)
 	if err != nil {
 		return nil, err
 	}
@@ -749,14 +755,31 @@ func (a *App) selectByProfile(loaded *manifest.Loaded, profile string) ([]manife
 	return out, nil
 }
 
-// resolveIDs 把"用户给的选择"补全成完整的 id 列表（含依赖与 profile）。
-func (a *App) resolveIDs(loaded *manifest.Loaded, ids []string, profile string) ([]string, error) {
-	if len(ids) == 0 {
-		if profile == "" {
-			profile = a.Cfg.Tool.DefaultProfile
+// trimProfiles 去掉空项与首尾空白。--profile "" 在旧版本里等于"没给"（例如
+// 脚本按变量拼参数时变量为空），升级后不能因为多值就把它当成未知套装报错。
+func trimProfiles(profiles []string) []string {
+	out := make([]string, 0, len(profiles))
+	for _, p := range profiles {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
 		}
-		if profile != "" {
-			return loaded.ResolveProfile(profile)
+	}
+	return out
+}
+
+// resolveIDs 把"用户给的选择"补全成完整的 id 列表（含依赖与 profile）。
+//
+// 显式 id 优先于 profile（两者同时出现的兼容行为不变）；只给 profiles 时取并集。
+func (a *App) resolveIDs(loaded *manifest.Loaded, ids []string, profiles []string) ([]string, error) {
+	profiles = trimProfiles(profiles)
+	if len(ids) == 0 {
+		if len(profiles) == 0 {
+			if def := strings.TrimSpace(a.Cfg.Tool.DefaultProfile); def != "" {
+				profiles = []string{def}
+			}
+		}
+		if len(profiles) > 0 {
+			return loaded.ResolveProfiles(profiles)
 		}
 		return nil, errors.New("no tool selected: pass tool ids or --profile")
 	}

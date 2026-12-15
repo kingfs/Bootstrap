@@ -135,7 +135,35 @@ func (e *OSEnv) Run(ctx context.Context, c Command) (Result, error) {
 			c.Name = p
 		}
 	}
-	return e.runner.Run(ctx, c)
+	res, err := e.runner.Run(ctx, c)
+	// Windows 的包管理器安装完常常只改了注册表里的 PATH；当前进程继承的 PATH
+	// 还是旧的。不刷新的话，紧接着的"装完复核"会把刚装好的工具判成 missing，
+	// 下一条依赖它的命令也会找不到（如先 winget 装 git、再由它拉仓库）。
+	if e.goos == "windows" && !e.dryRun && isWindowsPackageManager(c.Name) {
+		refreshWindowsPath()
+	}
+	return res, err
+}
+
+// isWindowsPackageManager 报告命令是否是会修改系统 PATH 的 Windows 包管理器。
+//
+// 只有它们需要刷新：git/g 之类的普通命令不会写 PATH，没必要每条都读注册表。
+func isWindowsPackageManager(name string) bool {
+	// 命令名可能已经是 LookPath 解析出的完整路径，而且 Windows 上包管理器
+	// 常以 .exe/.cmd/.bat 包装；统一归一化后再比较，Linux 上跑单测也能成立。
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(name, `\`, `/`)))
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".com"} {
+		if strings.HasSuffix(base, ext) {
+			base = strings.TrimSuffix(base, ext)
+			break
+		}
+	}
+	switch base {
+	case "winget", "scoop", "choco":
+		return true
+	default:
+		return false
+	}
 }
 
 // Download 实现 ExecEnv。

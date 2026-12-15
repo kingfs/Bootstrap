@@ -14,7 +14,7 @@
 > M4 已完成（全局 `--timeout`、`tool install -i` 勾选、下载断点续传与缓存、`bs doctor --fix`、
 > `config get|set|edit`、`tool upgrade --all`、`make lint`/`make vuln`/`make docker-matrix`/
 > `make release-check` 发布彩排、GitHub 镜像前缀），现在在 M5 里继续按 stack 补清单。
-> Windows 的工具清单仍在补：Go 工具链（`g` + `golang`）现在三平台都可用，其余待补。
+> Windows 的 `base` 日常套装已补齐（多数走 winget，见下文），其余 stack 仍待补。
 
 ## 安装
 
@@ -62,6 +62,7 @@ bs init                         # 交互式全屏向导：问仓库根目录、�
 bs init --dry-run               # 只看看会发生什么，一行都不写
 bs init --yes                   # 全自动：默认套装 + 现有仓库根/代理，一个问题都不问
 bs init --profile base --yes    # 指定套装
+bs init --profile base,golang --yes   # 一次选多个套装：取并集、同一个工具只装一次
 bs init --missing-only --yes    # 只补当前缺的
 bs init --no-tools --yes        # 只做准备（配置/仓库根/受管块），一个工具都不装
 ```
@@ -94,9 +95,9 @@ bs self-update                  # 把 bs 自己更新到最新发布版（sha256
 
 | 命令 | 说明 |
 | --- | --- |
-| `bs init` | 新机器一把梭：打印环境概览 → **全屏向导**依次问仓库根目录、代理地址、装哪些工具（套装 / 只补缺失 / 手工勾选 / 先不装）→ 确认 → 安装 → 把 shell 受管块写进 rc（不再多问，收尾只提示 `source` 一下生效）。在「选一个套装」「手工挑选」里按 **Shift+Tab** 可退回上一级菜单（纯文本界面按 `b`），选错了不必 Ctrl-C 重跑 |
+| `bs init` | 新机器一把梭：打印环境概览 → **全屏向导**依次问仓库根目录、代理地址、装哪些工具（套装 / 只补缺失 / 手工勾选 / 先不装）→ 确认 → 安装 → 把 shell 受管块写进 rc（不再多问，收尾只提示 `source` 一下生效）。「选套装」支持多选，同一个工具只出现一次；在「选套装」「手工挑选」里按 **Shift+Tab** 可退回上一级菜单（纯文本界面按 `b`），选错了不必 Ctrl-C 重跑 |
 | `bs init --yes` | 全自动：不提问、不再确认（仓库根/代理/工具都按配置来）。非交互环境下这是"必须"的那一条 |
-| `bs init --profile P` / `--tools a,b` / `--missing-only` | 明确"装什么"，不再问选择（三者互斥） |
+| `bs init --profile P[,Q]` / `--tools a,b` / `--missing-only` | 明确"装什么"，不再问选择（三者互斥）；`--profile` 可重复，多个套装取并集 |
 | `bs init --no-tools` | 只做准备：生成配置、建仓库根、装 shell 受管块，**一个工具都不装**（不想让 init 顺手装一堆软件时用；之后随时 `bs tool install`） |
 | `bs init --with-shell` / `--no-shell` | 收尾要不要写 shell 受管块（默认就写；`--no-shell` 明确不碰，`--with-shell` 用于非交互环境明确授权） |
 | `bs self-update` | 下载最新发布版、校验 sha256、自检新二进制能跑、备份旧文件后原地替换 |
@@ -316,7 +317,9 @@ eval "$(bs shell init bash)"
 | `bs tool manifest path\|validate\|show\|diff` | 清单来自哪里、是否写错、合并后长什么样 |
 
 选择方式（`plan`/`install`/`upgrade`/`uninstall` 通用）：`--profile`、`--stack`、`--kind`、`--tag`、`--missing`，
-以及位置参数指定的工具 id 或 `前缀/*`。`--via <方式>` 强制某一种方式（**只约束显式点名的工具**，依赖仍按自己的清单解析）。
+以及位置参数指定的工具 id 或 `前缀/*`。`--profile` 可以重复（也可写成 `--profile base,golang`）：
+多个套装取**并集**，同一个工具只进一次候选/计划；`--stack`/`--kind`/`--tag`/`--missing` 是在这个集合上继续筛选。
+交互式「按套装」同样支持多选。`--via <方式>` 强制某一种方式（**只约束显式点名的工具**，依赖仍按自己的清单解析）。
 
 只勾一个工具时，bs 会把它缺的那个命令对应的工具一并装上：`bs tool install gopls` 会自动带出
 `golang`，机器上连 Go 都没有时再带出 `g`（只在同一个 stack 内这样推断；跨 stack 的需求由清单的
@@ -325,6 +328,7 @@ eval "$(bs shell init bash)"
 ```sh
 bs tool list --missing                 # 这台机器上还缺什么
 bs tool install --profile golang        # 装整套：g → golang → gopls/dlv/staticcheck
+bs tool install --profile base --profile golang   # 两个套装取并集；重复命中的工具只装一次
 bs tool install -i                      # 先问"想怎么选"：按套装（可整套装安装）/按技术栈/全部/只补缺失
 bs tool install -i --stack base         # 已经用参数圈定范围时直接进勾选器（先问默认勾哪些：缺失的 / 一个都不勾）
 bs tool uninstall -i                    # 反过来，从已装的中勾着卸载
@@ -338,6 +342,13 @@ bs tool plan --tag monitor --json       # 计划也能机读（没有可做的�
 `diff`（delta / difftastic）、`monitor`（bottom / macmon / witr）、`extras`（hyperfine / ctop /
 goaccess / netdata / osquery / duckdb / clickhouse / herdr / codebase-memory-mcp）。
 用 `bs tool manifest show` 查看当前平台实际有哪些。
+
+Windows 的 `base` 日常套装已经可用：`git`/`jq`/`ripgrep`/`fzf`/`zoxide`/`btop`/`duf`/`direnv`/
+`shellcheck`/`git-delta`/`neovim`/`lazygit`/`httpie` 走 winget，`tree` 直接用系统自带；
+`tmux`/`htop`/`ncdu` 没有原生 Windows 版，在 Windows 上会明确标为"不适用"，不会带着空方式链出现。
+这些 winget 安装方式需要有 winget（Windows 10/11 自带的 App Installer 通常已提供）。
+winget 安装通常只更新注册表里的 PATH：`bs` 会在自己的进程内刷新它，保证安装后复核和同一次
+运行里的后续步骤能找到新命令；但已经打开的终端需要重开（或手动刷新 PATH）才能直接敲新命令。
 
 清单来源（后者覆盖前者，同名 id 按字段合并）：
 
@@ -394,8 +405,8 @@ bs tool manifest validate --os darwin
 - 工具勾选列表里 **`ctrl+a` 全选/全不选切换、`ctrl+x` 一键全不选**（纯文本界面用 `a` / `n`）；
   不想默认全装就选"一个都不勾"，再空格挑必要的几个：`bs init` 的"手工挑选"与
   `bs tool install -i` 进列表前会先问一句"先勾上哪些"（缺失的默认勾 / 一个都不勾）；
-- `bs tool install -i` **不带范围参数**时会先问一句"想怎么选工具？"：按套装（可以整套装直接装，
-  也可以只在套装里挑几个）/ 按技术栈勾选 / 全部工具里勾选 / 只补缺失的。
+- `bs tool install -i` **不带范围参数**时会先问一句"想怎么选工具？"：按套装（套装可多选，
+  可以整套装直接装，也可以只在并集里挑几个）/ 按技术栈勾选 / 全部工具里勾选 / 只补缺失的。
   已经写了 `--profile`/`--stack`/`--kind`/`--tag`/`--missing` 就直接进勾选器，不再多问一层
   （`upgrade`/`uninstall` 的默认勾选规则不同，也保持原来的扁平勾选）；
 - 取消（Ctrl-C，或回答 no）不是失败：退出码 0 + "未做任何修改"；
@@ -450,4 +461,3 @@ make cross        # 交叉编译 6 个平台
 ## 许可证
 
 [MIT](LICENSE)。
-

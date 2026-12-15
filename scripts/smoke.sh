@@ -343,6 +343,15 @@ out="$("$BIN" tool plan --profile golang --dry-run 2>&1)"
 assert_contains "计划包含 go 版本管理器 g" "g" "$out"
 assert_contains "计划说明不会执行" "只展示计划" "$out"
 
+# 多个套装取并集并去重：golang extends base，同一个工具只能出现一次。
+# 这里用 JSON 数一遍 tool_id，避免被人看的表格排版干扰。
+out="$("$BIN" tool plan --profile base --profile golang --dry-run --json 2>/dev/null)"
+# 每个 Step 的 detection 里也有一个 tool_id，所以数 Step 独有的 name 字段更准确。
+count="$(printf '%s' "$out" | grep -oF '"name": "g (Go version manager)"' | wc -l | tr -d ' ' || true)"
+assert_eq "多套装并集里 g 只出现一次" "1" "$count"
+out="$("$BIN" tool plan --profile base,golang --dry-run 2>&1)"
+assert_contains "逗号分隔的多套装同样可用" "只展示计划" "$out"
+
 # 选择条件写错必须是用法错误（退出码 2），而不是含含糊糊的 1
 # （set -e 下必须先吞掉非 0 状态，否则脚本自己就退出了）
 code=0; out="$("$BIN" tool plan --profile nosuch 2>&1)" || code=$?

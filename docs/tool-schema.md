@@ -246,6 +246,8 @@ install:
 
 ```yaml
 params: {packages: [git, curl]}
+# winget/scoop/choco 也可以写包 id（Windows 的包管理器常按 id 精确匹配）
+params: {id: Git.Git}
 ```
 
 **护栏**：系统包管理器默认只允许装 `kind` 为 `devdep`/`service`/`cli` 的东西。

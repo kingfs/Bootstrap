@@ -12,7 +12,8 @@
 #     （fnm、bat、fzf 的 tar 包）坚决不用 release，宁可走管理器。
 #  3. 工具装在用户目录（~/.local/bin、~/.cargo/bin），不静默 sudo；
 #     只有 kind=cli/devdep/service 允许回落到 apt/dnf/pacman。
-#  4. Windows 首批清单暂不覆盖（ADR-0014），因此 when 里普遍写 linux/darwin。
+#  4. Windows 的 base 日常套装已经覆盖（大多走 winget；tmux/htop/ncdu 等没有原生
+#     Windows 版的条目用 when: {os: [linux, darwin]} 明确排除），其余 stack 仍待补。
 
 version: 1
 
@@ -39,6 +40,9 @@ tools:
       - via: pacman
         when: {os: [linux], distro: [arch, manjaro]}
         params: {packages: [git]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: Git.Git}
 
   - id: jq
     name: jq
@@ -57,6 +61,9 @@ tools:
       - via: dnf
         when: {os: [linux], distro: [fedora, rhel, centos]}
         params: {packages: [jq]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: jqlang.jq}
 
   - id: ripgrep
     name: ripgrep
@@ -88,6 +95,9 @@ tools:
       - via: pacman
         when: {os: [linux], distro: [arch, manjaro]}
         params: {packages: [ripgrep]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: BurntSushi.ripgrep.MSVC}
 
   - id: fzf
     name: fzf
@@ -109,6 +119,9 @@ tools:
       - via: pacman
         when: {os: [linux], distro: [arch, manjaro]}
         params: {packages: [fzf]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: junegunn.fzf}
 
   - id: zoxide
     name: zoxide
@@ -127,6 +140,9 @@ tools:
       - via: cargo
         when: {has: [cargo]}
         params: {crate: zoxide}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: ajeetdsouza.zoxide}
 
   - id: btop
     name: btop
@@ -134,7 +150,15 @@ tools:
     kind: cli
     description: 资源监控 TUI
     homepage: https://github.com/aristocratos/btop
-    verify: {command: btop, version_args: [--version], version_regex: 'btop version:? (?P<v>\d+\.\d+(?:\.\d+)?)'}
+    # Windows 用的是同作者的 btop4win，版本行是 "btop4win version: ..."。
+    verify:
+      - when: {os: [windows]}
+        command: btop
+        version_args: [--version]
+        version_regex: 'btop4win version: (?P<v>\d+\.\d+(?:\.\d+)?)'
+      - command: btop
+        version_args: [--version]
+        version_regex: 'btop version:? (?P<v>\d+\.\d+(?:\.\d+)?)'
     install:
       - via: brew
         when: {os: [darwin]}
@@ -148,6 +172,10 @@ tools:
       - via: pacman
         when: {os: [linux], distro: [arch, manjaro]}
         params: {packages: [btop]}
+      # 官方 btop 没有 Windows 版；同作者的 btop4win 在 winget 里提供 btop 命令。
+      - via: winget
+        when: {os: [windows]}
+        params: {id: aristocratos.btop4win}
 
   - id: tmux
     name: tmux
@@ -155,6 +183,8 @@ tools:
     kind: cli
     description: 终端复用器
     homepage: https://github.com/tmux/tmux
+    # tmux 只有 POSIX 实现；Windows 上不显示、不安装（避免"选了却装不了"）。
+    when: {os: [linux, darwin]}
     verify: {command: tmux, version_args: [-V], version_regex: 'tmux (?P<v>\d+\.\d+[a-z]?)'}
     install:
       - via: brew
@@ -176,6 +206,7 @@ tools:
     kind: cli
     description: 交互式进程查看器
     homepage: https://htop.dev
+    when: {os: [linux, darwin]}
     verify: {command: htop, version_args: [--version], version_regex: 'htop (?P<v>\d+\.\d+\.\d+)'}
     install:
       - via: brew
@@ -202,13 +233,23 @@ tools:
       - via: apt
         when: {os: [linux], distro: [ubuntu, debian]}
         params: {packages: [duf]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: muesli.duf}
 
   - id: tree
     name: tree
     stack: base
     kind: cli
     description: 目录树展示
-    verify: {command: tree, version_args: [--version], version_regex: 'tree v?(?P<v>\d+\.\d+\.\d+)'}
+    # Windows 自带 tree.com，命令名也是 tree，但没有可解析的版本号：
+    # 单独一条 Windows 规则，存在即算已装（否则会被 --version 的失败判成 unknown）。
+    verify:
+      - when: {os: [windows]}
+        command: tree
+      - command: tree
+        version_args: [--version]
+        version_regex: 'tree v?(?P<v>\d+\.\d+\.\d+)'
     install:
       - via: brew
         when: {os: [darwin]}
@@ -222,6 +263,8 @@ tools:
     stack: base
     kind: cli
     description: 磁盘占用分析（交互式）
+    # 上游没有 Windows 版；Windows 上不显示、不安装。
+    when: {os: [linux, darwin]}
     verify: {command: ncdu, version_args: [--version], version_regex: 'ncdu (?P<v>\d+\.\d+(?:\.\d+)?)'}
     install:
       - via: brew
@@ -245,6 +288,9 @@ tools:
       - via: apt
         when: {os: [linux], distro: [ubuntu, debian]}
         params: {packages: [direnv]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: direnv.direnv}
 
   - id: shellcheck
     name: shellcheck
@@ -263,6 +309,9 @@ tools:
       - via: dnf
         when: {os: [linux], distro: [fedora, rhel, centos]}
         params: {packages: [ShellCheck]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: koalaman.shellcheck}
 
   - id: git-delta
     name: delta
@@ -281,6 +330,9 @@ tools:
       - via: cargo
         when: {has: [cargo]}
         params: {crate: git-delta}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: dandavison.delta}
 
   - id: neovim
     name: Neovim
@@ -299,6 +351,9 @@ tools:
       - via: dnf
         when: {os: [linux], distro: [fedora, rhel, centos]}
         params: {packages: [neovim]}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: Neovim.Neovim}
 
   - id: lazygit
     name: lazygit
@@ -325,6 +380,9 @@ tools:
       - via: goinstall
         when: {has: [go]}
         params: {module: github.com/jesseduffield/lazygit@latest}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: JesseDuffield.lazygit}
 
   - id: httpie
     name: HTTPie
@@ -343,6 +401,9 @@ tools:
       - via: pipx
         when: {has: [pipx]}
         params: {package: httpie}
+      - via: winget
+        when: {os: [windows]}
+        params: {id: HTTPie.HTTPie}
 
   # ─────────── 搜索 / 对比 / 监控 / 零散工具（成套定义见 profiles.yaml） ───────────
   #

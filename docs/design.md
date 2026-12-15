@@ -161,7 +161,7 @@ Bootstrap/
 ├── tools/                         # 内置工具清单 + 内置 shell 片段（go:embed 进二进制）
 │   ├── embed.go                   # //go:embed 清单与 snippets
 │   ├── common.yaml                # 跨平台公共工具（38 条）
-│   ├── linux.yaml  darwin.yaml  windows.yaml   # 平台专属工具与平台专属 profile（windows 目前是占位）
+│   ├── linux.yaml  darwin.yaml  windows.yaml   # 平台专属工具与平台专属 profile（Windows 的 base 工具在 common.yaml）
 │   ├── profiles.yaml              # base/golang/nodejs/python/rust/rust-dev/java/editor/infra/agent/managers
 │   └── snippets/{posix,fish,pwsh}/…# 10-proxy.* / 20-path.* / 90-aliases.sh
 ├── docs/design.md  tool-schema.md  configuration.md   # 决策记录（ADR）以 §18 的形式包含在 design.md 里
@@ -613,6 +613,12 @@ profiles:
     extends: [base]                         # 继承（环会被校验拦住）
     tools: [g, golang, gopls, dlv, staticcheck]
 ```
+
+**一次选多个套装**：`bs tool` 与 `bs init` 的 `--profile` 可以重复（或写成
+`--profile base,golang`），多个 profile 展开后取**并集**并按 id 去重——
+`golang` 继承 `base` 时同一个工具只进候选/计划一次；其它过滤维度
+（`--stack`/`--kind`/`--tag`/`--missing`）仍是在这个并集上继续筛选。
+交互式"按套装"也是多选（默认预勾配置里的默认套装），选单个套装的老路径不变。
 
 ### 6.4 M5 按 stack 补齐的条目（2026-10-14）
 
@@ -1545,7 +1551,7 @@ help [命令]          由 cobra 提供
 `tool uninstall --allow-system`、`proxy remove`、`repo info`、
 `shell snippet edit|show|remove`、`shell update`、
 跨工具并行的 `--jobs`/`--fail-fast`/`--keep-going`、
-Windows 工具清单与 `repo.root` 的 Windows 约定（ADR-0014）。
+Windows 的其余 stack 工具清单与 `repo.root` 的 Windows 约定（ADR-0014；base 已补齐）。
 
 ---
 
@@ -1920,6 +1926,7 @@ userinfo 换成 `***`）。文件日志（`<state>/logs/<时间>-<工具>.log`�
 | ADR-0018 | **上游校验和不在 Release 文件里时怎么取** | 新增清单字段 `params.checksum_url`（支持模板渲染）：正文按校验和文件解析，或加 `#` + **RFC 6901 JSON Pointer** 从 JSON 里取值（值可为裸 hex 或 `sha256:<hex>`）；它排在 `checksum_file` 之后、常见文件名之前；取不到/指不到/正文不是这两种格式都算"这个来源没有"并继续往下走，只有 URL 非法或模板写错才是清单错误。同时给 `GITHUB_TOKEN`/`GH_TOKEN` 支持（只发给 GitHub 官方 API），并把"找不到校验和"的报错压缩成来源名 + 一句话结论 | 起因：ADR-0017 的 digest 兜底在共享出口 IP 上会被匿名配额掐死（用户实测 `herdr … HTTP 403 API rate limit exceeded for 13.250.170.47`），而 herdr 其实公开了哈希——只是放在 `https://herdr.dev/latest.json`，官方 `install.sh` 就是解析它。让清单把"哈希发布在哪"写出来，比"多打一次可能失败的 API"更可靠也更快；刻意**不**做结果缓存（缓存会把"上游删了旧 release"变成长期假象），也**不**在没有校验和时放行（AGENTS §8.3）。JSON Pointer 而不是自定义字段名，是因为 herdr 的哈希按平台键放在 `releases.<版本>.sha256` 下，路径必须能被清单描述出来；报错瘦身则是"一行错误里塞 5 个 URL + HTML"的直接反馈 |
 | ADR-0019 | **首次连接自动信任 SSH 主机公钥** | clone/pull 前先让 git 自己算出最终地址（`git ls-remote --get-url`，`insteadOf` 在此生效），确属 ssh 且 `~/.ssh/known_hosts` 里没有该 host:port 时用 `ssh-keyscan` 扫回公钥并**只追加**（TOFU）；用户没有自定义 ssh 命令时再注入 `StrictHostKeyChecking=accept-new` 兜底；`repo.trust_new_ssh_host_key: false` 可整体关闭；`--dry-run` 连探测都不做 | 起因：干净机器上第一次 `bs repo get` 内网 GitLab 卡死——ssh 在 `/dev/tty` 上等"是否信任该主机"，而 cmdx 把 stderr 收进了缓冲区，用户看不到问题也等不到结束，只能先手工 clone 一次。TOFU 就是 ssh 自己的默认语义（手工第一次回答 yes 完全同源），`accept-new` 只接受新主机、公钥变了仍报错；选择"追加 known_hosts"而不是"改写 ssh 调用方式"，是因为后者会连带覆盖用户配的 key/ProxyJump/wrapper |
 | ADR-0020 | **`repo cd` / `repo get --cd` 的目录切换** | 复用 ADR-0007 的同一个标签函数：包装函数拦截 `bs repo cd <repo>` 与 `bs repo get ... --cd`；`repo get --cd` 在 `BS_SHELL_HOOK` 置位时把表格写 stderr、stdout 只写"标记+目标路径"，没装包装函数时正常输出表格并在 stderr 说明 `--cd` 为什么没生效；`--cd` 默认关、只允许单个仓库、与 `--json` 互斥 | 用户实测反馈"执行了 `bs repo cd`，打印了路径却没换目录"——子进程改不了父 shell 的 cwd，这是唯一诚实的实现。新增状态/临时文件协议都会把"BS_SHELL_HOOK 只对被拦截的调用生效"这条边界弄脏；窄到"stdout 一行标记+路径"的协议既不需要 eval，也不怕路径里有空格 |
+| ADR-0021 | **工具选择的多套装并集** | `--profile` 可重复/逗号分隔；多个 profile 展开后取并集并按 id 去重（`extends` 造成的重叠只算一次）；其它过滤维度仍是在并集上筛选；交互式"按套装"改为多选并预勾默认套装；`bs init` 同样支持多个 `--profile`，结果保留旧的单值 `profile` 字段（只有一个套装时）并新增 `profiles` 列表 | 用户反馈"选择工具集时同一个工具能从不同套装/角度重复命中"；不改变单套装语义，命令行与界面都只需记住"多个套装是并集、同名字只处理一次"；`bs tool list/search` 也复用同一过滤逻辑，避免列表与安装看到不同结果 |
 
 ### 18.2 已闭环
 
@@ -1933,7 +1940,7 @@ userinfo 换成 `***`）。文件日志（`<state>/logs/<时间>-<工具>.log`�
 | 远程清单 | ADR-0002 明确不做；若将来多机同步清单痛点明显再评估 | M5+ |
 | 系统代理自动跟随 | 读取 macOS `scutil --proxy` / Windows 注册表 / Linux gsettings，让 `bs proxy` 支持 `--follow-system` | M4 |
 | `mise` 作为统一兜底 | 管理器表里已注册 `mise`（`mise install/use -g`），清单里 `golang` 也已有 `has: [mise]` 的等价路径；要不要让它接管更多语言再看 | 补清单时按需 |
-| Windows 工具清单与 `repo.root` | 首批不含（ADR-0014）：`tools/windows.yaml` 目前是占位文件，只保证能加载不报错；`D:/src` 约定与 scoop/winget 清单待单独设计。**2026-12-12 起 Go 工具链已覆盖**：`g`/`golang` 在 `common.yaml` 里加了 Windows 的 `when` 与 release 方法（zip → `~/.g/bin`，PATH 收 `~/.g/bin` + `~/.g/go/bin`），其余条目待补 | M5+ |
+| Windows 工具清单与 `repo.root` | 首批不含（ADR-0014）：`tools/windows.yaml` 仍是占位文件，只保证能加载不报错；`D:/src` 约定待单独设计。**2026-12-12 起 Go 工具链已覆盖**：`g`/`golang` 在 `common.yaml` 里加了 Windows 的 `when` 与 release 方法（zip → `~/.g/bin`，PATH 收 `~/.g/bin` + `~/.g/go/bin`）。**2026-12-15 起 base 日常套装已覆盖**：14 个可安装工具走 winget（`tree` 用系统自带，`tmux`/`htop`/`ncdu` 明确标为不适用）；其余 stack 与 Windows 真机安装验证待补 | M5+ |
 | ~~`bs doctor --fix`~~ | ✅ 已实现：只修"结论明确、修法唯一"的问题（生成配置、建仓库根、装受管块）；补 PATH、清缓存这类仍然只提示——它们要么有副作用、要么该由安装动作顺带完成 | 已完成 |
 | 跨工具并行安装 | `bs tool install` 目前严格串行（依赖顺序优先）；同层无依赖的工具并行需要先解决日志与确认交互的交错问题 | 安装变慢时 |
 | ~~全局 `--timeout`~~ | ✅ 已实现：`--timeout` 给整条命令设总时限，`timeouts.*` 覆盖各环节（命令/探测/元数据/下载）；取消时杀整棵进程组 | 已完成 |

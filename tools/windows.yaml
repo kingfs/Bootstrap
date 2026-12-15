@@ -1,3 +1,4 @@
-# Windows 专属工具清单（ADR-0014：首批清单暂不含 windows，M5+ 补齐）
+# Windows 专属工具清单（ADR-0014）：跨平台的 Windows 方法写在 common.yaml 的 when 里
+# （例如 base 日常套装走的 winget）；这里只放"整个工具只属于 Windows"的条目。
 version: 1
 tools: []

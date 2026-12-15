@@ -365,6 +365,34 @@ func TestInitJSONIsMachineReadable(t *testing.T) {
 	}
 }
 
+// TestInitMultipleProfiles：--profile 可重复/逗号分隔，结果同时给出 profiles 列表；
+// 只选一个套装时旧的单值 profile 字段继续保留。
+func TestInitMultipleProfiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("假管理器 g 是 POSIX 脚本（见 AGENTS §10）")
+	}
+	rt, _, _, _ := sandboxForInit(t)
+	code, stdout, stderr := run(t, rt,
+		"init", "--profile", "base,tiny", "--yes", "--no-shell", "--dry-run", "--json")
+	if code != ExitOK {
+		t.Fatalf("exit = %d\nstdout=%s\nstderr=%s", code, stdout, stderr)
+	}
+	var res struct {
+		Profile  string   `json:"profile"`
+		Profiles []string `json:"profiles"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("JSON: %v\n%s", err, stdout)
+	}
+	if !strings.Contains(strings.Join(res.Profiles, ","), "base") ||
+		!strings.Contains(strings.Join(res.Profiles, ","), "tiny") {
+		t.Errorf("profiles = %v, want base 和 tiny", res.Profiles)
+	}
+	if res.Profile != "" {
+		t.Errorf("多选时旧的单值 profile 应为空：%q", res.Profile)
+	}
+}
+
 // TestInitFlagConflicts：互相矛盾的参数要在用法层面就拒绝（退出码 2）。
 func TestInitFlagConflicts(t *testing.T) {
 	cases := [][]string{
