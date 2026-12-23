@@ -144,8 +144,8 @@ func TestInitInteractiveCreatesConfigWithoutAsking(t *testing.T) {
 	}
 	yes := true
 	rt.interactiveOverride = &yes
-	// 仓库根回车、代理回车、工具选择 none。
-	rt.Opts.In = strings.NewReader("\n\nnone\n")
+	// 仓库根回车、mirror 根回车、代理回车、工具选择 none。
+	rt.Opts.In = strings.NewReader("\n\n\nnone\n")
 
 	code, stdout, stderr := run(t, rt, "init", "--no-shell", "--plain-ui")
 	if code != ExitOK {
@@ -265,10 +265,10 @@ func TestInitInteractiveConfirmThenInstall(t *testing.T) {
 	rt, _, _, root := sandboxForInit(t)
 	yes := true
 	rt.interactiveOverride = &yes
-	// 交互式向导按照"仓库根目录 → 代理地址 → 工具选择"的顺序提问；
-	// 这里两个空行＝沿用默认仓库根、不设代理，然后 --profile tiny 让选工具那步不问，
+	// 交互式向导按照"仓库根目录 → mirror 根目录 → 代理地址 → 工具选择"的顺序提问；
+	// 这里三个空行＝沿用默认仓库根/mirror 根、不设代理，然后 --profile tiny 让选工具那步不问，
 	// 最后只有一个"要执行吗"的确认，回答 y。
-	rt.Opts.In = strings.NewReader("\n\ny\n")
+	rt.Opts.In = strings.NewReader("\n\n\ny\n")
 
 	code, stdout, stderr := run(t, rt, "init", "--profile", "tiny")
 	if code != ExitOK {
@@ -293,8 +293,8 @@ func TestInitInteractiveCancelIsSuccess(t *testing.T) {
 	rt, _, _, root := sandboxForInit(t)
 	yes := true
 	rt.interactiveOverride = &yes
-	// 仓库根/代理用默认值，最后在"要执行吗"回答 n。
-	rt.Opts.In = strings.NewReader("\n\nn\n")
+	// 仓库根/mirror 根/代理用默认值，最后在"要执行吗"回答 n。
+	rt.Opts.In = strings.NewReader("\n\n\nn\n")
 
 	code, stdout, stderr := run(t, rt, "init", "--profile", "tiny")
 	if code != ExitOK {
@@ -513,9 +513,9 @@ func TestInitInteractiveSkipTools(t *testing.T) {
 	rt, _, _, root := sandboxForInit(t)
 	yes := true
 	rt.interactiveOverride = &yes
-	// 三问答完：仓库根回车、代理回车、工具选择输入 none（纯文本向导按"编号或名字"选）。
+	// 四问答完：仓库根回车、mirror 根回车、代理回车、工具选择输入 none（纯文本向导按"编号或名字"选）。
 	// --json 属于非交互，会走另一条分支，所以这里不要加。
-	rt.Opts.In = strings.NewReader("\n\nnone\n")
+	rt.Opts.In = strings.NewReader("\n\n\nnone\n")
 
 	code, stdout, stderr := run(t, rt, "init", "--no-shell")
 	if code != ExitOK {

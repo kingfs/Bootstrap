@@ -36,6 +36,7 @@
 | `BS_LOG_COLOR` | `log.color` | |
 | `NO_COLOR` | `log.color: never` | **只要变量被设置**（哪怕是空值）就生效，且优先于配置文件 |
 | `BS_REPO_ROOT` | `repo.root` | |
+| `BS_MIRROR_ROOT` | `mirror.root` | |
 | `BS_REPO_DEFAULT_HOST` | `repo.default_host` | |
 | `BS_REPO_CLONE_PROTOCOL` | `repo.clone.protocol` | |
 | `BS_REPO_PULL_STRATEGY` | `repo.pull.strategy` | |
@@ -67,6 +68,7 @@
 version: 1        # 配置格式版本，目前只能为 1（0 会被补成 1）
 log: {...}
 repo: {...}
+mirror: {...}
 proxy: {...}
 tool: {...}
 shell: {...}
@@ -75,7 +77,8 @@ timeouts: {...}
 ```
 
 `bs config validate` 的校验面：`version`、`log.level`、`log.color`、`repo.layout`（必须含
-`{{.Repo}}` 且能渲染）、`repo.clone.protocol`、`repo.pull.strategy`、`repo.clone.depth >= 0`、
+`{{.Repo}}` 且能渲染）、`mirror.layout`（同样必须含 `{{.Repo}}` 且能渲染）、`mirror.lfs`
+（`auto|always|never`）、`repo.clone.protocol`、`repo.pull.strategy`、`repo.clone.depth >= 0`、
 `repo.sync.jobs >= 1`、`repo.scan.depth >= 1`、`repo.scan.subgroup_depth >= repo.scan.depth`、
 `repo.scan.subgroup_hosts` 无空项、`repo.hosts` 无空项、`proxy.default_profile` 必须存在于 `proxy.profiles`、
 每个 profile 至少一个非空代理地址且 URL 合法（`http`/`https`/`socks5(h)`/`socks4`）、
@@ -129,6 +132,24 @@ timeouts: {...}
 >   scan:
 >     subgroup_hosts: ["gitlab.com", "git.in.chaitin.net"]
 > ```
+
+### `mirror`
+
+bare mirror（`bs mirror`）的配置。`mirror.root` 默认 `/data/repos`；新建的 mirror 目录形如
+`<mirror.root>/<host>/<owner>/<repo>.git`，没有工作区，只用于同步上游做备份/缓存。
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `root` | 路径 | `/data/repos` | mirror 根目录；支持 `~` 展开、`BS_MIRROR_ROOT` 环境变量、`--mirror-root` 全局覆盖，`bs init` 向导里可改（可留空沿用当前值；已安装环境直接改配置即可） |
+| `layout` | 模板 | `{{.Host}}/{{.Owner}}/{{.Repo}}.git` | 与 `repo.layout` 同样的字段（`.Host` `.Owner` `.Repo` `.Ref` `.SubPath`）；必须含 `{{.Repo}}`，不允许 `..` 越界；目录名惯例以 `.git` 结尾 |
+| `lfs` | `auto\|always\|never` | `auto` | `auto`：有 `git-lfs` 就 `git lfs fetch --all origin`，仓库有 LFS 却没装 `git-lfs` 则失败；`always`：没装 `git-lfs` 直接失败；`never`：只镜像 Git 对象 |
+
+`bs mirror get`/`sync` 复用 `repo.default_host`、`repo.clone.protocol`、`repo.hosts`（`mirror sync`
+的联网白名单）与 `repo.trust_new_ssh_host_key`；`mirror.root` 建议不要放在 `repo.root` 里面，
+避免两类扫描互相干扰。`mirror.layout` 决定 `mirror get`/`convert` 的落盘位置，`mirror sync/list`
+按站点层数（`repo.scan.*`）发现 bare mirror，不依赖模板逐段逆推。
+`mirror.root` 的默认 `/data/repos` 是面向 Linux 维护者机器的约定；Windows 或没有 `/data` 的机器在
+`bs init` 里改掉，或执行 `bs config set mirror.root D:/repos`。
 
 ### `proxy`
 
@@ -267,6 +288,11 @@ repo:
     depth: 2
     subgroup_hosts: ["gitlab.com"]
     subgroup_depth: 4
+
+mirror:
+  root: /data/repos
+  layout: "{{.Host}}/{{.Owner}}/{{.Repo}}.git"
+  lfs: auto
 
 proxy:
   default_profile: local

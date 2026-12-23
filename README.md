@@ -53,14 +53,14 @@ make cross          # 交叉编译 6 个平台组合到 dist/
 
 ## 快速开始
 
-新机器上先一把梭（认环境 → 配仓库根/代理 → 选工具 → 装好）：
+新机器上先一把梭（认环境 → 配仓库根/Mirror 根/代理 → 选工具 → 装好）：
 
 ```sh
-bs init                         # 交互式全屏向导：问仓库根目录、代理地址、装哪些工具，确认后安装
+bs init                         # 交互式全屏向导：问仓库根目录、Mirror 根目录（可留空）、代理地址、装哪些工具，确认后安装
                                 #（工具菜单里 Shift+Tab 返回上一级；Ctrl-C 取消）
                                 # 收尾自动把受管块写进 rc，并提示 source 一下让它生效
 bs init --dry-run               # 只看看会发生什么，一行都不写
-bs init --yes                   # 全自动：默认套装 + 现有仓库根/代理，一个问题都不问
+bs init --yes                   # 全自动：默认套装 + 现有仓库根/Mirror 根/代理，一个问题都不问
 bs init --profile base --yes    # 指定套装
 bs init --profile base,golang --yes   # 一次选多个套装：取并集、同一个工具只装一次
 bs init --missing-only --yes    # 只补当前缺的
@@ -81,6 +81,7 @@ bs doctor --fix                 # 缺什么顺手补上（配置 / 仓库根 / �
 
 bs proxy use local              # 启用代理（当前 shell 立即生效）
 bs repo get kingfs/Bootstrap    # 克隆或更新到 ~/src/github.com/kingfs/Bootstrap
+bs mirror get kingfs/Bootstrap  # bare mirror 到 <mirror.root>/github.com/kingfs/Bootstrap.git（默认 /data/repos）
 
 bs tool list                    # 看清单里哪些装了、哪些缺（实时探测）
 bs tool plan --profile golang   # 先看要做什么
@@ -95,8 +96,8 @@ bs self-update                  # 把 bs 自己更新到最新发布版（sha256
 
 | 命令 | 说明 |
 | --- | --- |
-| `bs init` | 新机器一把梭：打印环境概览 → **全屏向导**依次问仓库根目录、代理地址、装哪些工具（套装 / 只补缺失 / 手工勾选 / 先不装）→ 确认 → 安装 → 把 shell 受管块写进 rc（不再多问，收尾只提示 `source` 一下生效）。「选套装」支持多选，同一个工具只出现一次；在「选套装」「手工挑选」里按 **Shift+Tab** 可退回上一级菜单（纯文本界面按 `b`），选错了不必 Ctrl-C 重跑 |
-| `bs init --yes` | 全自动：不提问、不再确认（仓库根/代理/工具都按配置来）。非交互环境下这是"必须"的那一条 |
+| `bs init` | 新机器一把梭：打印环境概览 → **全屏向导**依次问仓库根目录、Mirror 根目录（可留空，默认 `/data/repos`）、代理地址、装哪些工具（套装 / 只补缺失 / 手工勾选 / 先不装）→ 确认 → 安装 → 把 shell 受管块写进 rc（不再多问，收尾只提示 `source` 一下生效）。「选套装」支持多选，同一个工具只出现一次；在「选套装」「手工挑选」里按 **Shift+Tab** 可退回上一级菜单（纯文本界面按 `b`），选错了不必 Ctrl-C 重跑 |
+| `bs init --yes` | 全自动：不提问、不再确认（仓库根/Mirror 根/代理/工具都按配置来）。非交互环境下这是"必须"的那一条 |
 | `bs init --profile P[,Q]` / `--tools a,b` / `--missing-only` | 明确"装什么"，不再问选择（三者互斥）；`--profile` 可重复，多个套装取并集 |
 | `bs init --no-tools` | 只做准备：生成配置、建仓库根、装 shell 受管块，**一个工具都不装**（不想让 init 顺手装一堆软件时用；之后随时 `bs tool install`） |
 | `bs init --with-shell` / `--no-shell` | 收尾要不要写 shell 受管块（默认就写；`--no-shell` 明确不碰，`--with-shell` 用于非交互环境明确授权） |
@@ -199,6 +200,40 @@ https://github.com/kingfs/Bootstrap/tree/dev/internal/foo
 ```
 
 常用参数：`--protocol https|ssh`、`--depth N`、`--ref <分支>`、`--autostash`、`--dry-run`。
+
+### bare mirror（`bs mirror`）
+
+把仓库以 `git clone --mirror` 的 bare 形式放到 `<mirror.root>/<host>/<owner>/<repo>.git`
+（`mirror.root` 默认 `/data/repos`，支持 `BS_MIRROR_ROOT` 与 `--mirror-root`，`bs init` 里也可选配）。
+它**没有工作区**，只用于持续同步上游做备份/离线缓存：同步时强制更新全部分支、标签等 refs，
+上游删除或强推的分支会被覆盖/清理；LFS 对象也会一并抓下来。
+
+| 命令 | 说明 |
+| --- | --- |
+| `bs mirror get <repo>... [--root DIR] [--protocol https\|ssh] [--lfs auto\|always\|never]` | 目标不存在 → `git clone --mirror`；已是 bare mirror → `fetch --prune` 并更新 LFS；目标存在但不是 bare mirror（如普通 clone）→ 跳过并提示用 `convert`，绝不覆盖 |
+| `bs mirror sync [-j N] [--root DIR] [--lfs ...]` | 按站点层数扫描 `mirror.root`，并发 `fetch --prune origin +refs/*:refs/*`；只同步 origin 在 `repo.hosts` 白名单里的 mirror，单仓库失败不中断整体 |
+| `bs mirror convert <path>... [--force] [--dry-run] [--root DIR]` | 把已有普通 clone（单个仓库或 group 目录）原地转换成 bare mirror，默认**移动 `.git` 并删除源 clone**，不重新下载已有对象；转换后 origin 指回上游，后续可 `mirror sync` |
+| `bs mirror list [--json]` | 列出 mirror 的路径、origin、默认分支与 ref 数（不联网、不写索引） |
+| `bs mirror root` | 打印 mirror 根目录及其来源 |
+
+`mirror.lfs`：`auto`（默认，有 `git-lfs` 时抓全部 LFS）| `always`（没装 `git-lfs` 直接失败）|
+`never`（只镜像 Git 对象）。`auto` 下仓库确实引用 LFS 却没装 `git-lfs` 时会报失败，不会假装完整；
+LFS 对象存放在 `<mirror>/lfs/objects/`，同步用 `git lfs fetch --all origin`（不做 prune）。
+
+`bs mirror convert` 的安全约定：
+
+- 参数可以是单个 clone 目录，也可以是 group（例如 `~/src/github.com/chaitin`）：递归发现其下
+  主检出逐个转换；遇到仓库/worktree/bare mirror 就停止下钻，不跟随符号链接。
+- 源 clone 有**未提交改动/未跟踪文件、stash 或未推送提交**时，默认只出报告（列出工作区状态与
+  未推送提交的 `git log`）并在最后汇总所有未执行的仓库，不移动、不删除；确认可以丢弃后加 `--force` 重跑。
+- 目标已存在且是 bare mirror → 幂等跳过；目标是其它目录/文件 → 冲突，不覆盖。
+- linked worktree 永远拒绝（先 `git worktree remove`）；源与 `mirror.root` 必须在同一文件系统
+  （直接 `rename` 源 `.git`，跨盘不会偷偷复制或重新下载）。转换成功后删除源工作目录；
+  源 clone 若登记在 `repo.root` 的索引里，会顺手移除旧条目（索引写失败只警告）。
+- 浅克隆源会在转换时 `fetch --unshallow` 补全历史；partial clone（`--filter`）缺对象，会直接
+  拒绝并提示先补全或重新 clone。
+- `--dry-run` 只做本地只读检查：**不联网**、不移动/删除、不写索引；真正执行前会要求确认，
+  非交互环境需要 `--yes`。有跳过/冲突/失败时退出码为 3。
 
 ### 代理（`bs proxy`）
 

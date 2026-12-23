@@ -27,22 +27,24 @@ import (
 //
 // 全部来自只读探测：不写配置文件、不发网络请求；`--dry-run` 下连探测缓存都不写。
 type InitOverview struct {
-	OS            string        `json:"os"`
-	Arch          string        `json:"arch"`
-	Distro        string        `json:"distro,omitempty"`
-	Shell         string        `json:"shell,omitempty"`
-	HomeDir       string        `json:"home"`
-	ConfigFile    string        `json:"config_file"`
-	ConfigExists  bool          `json:"config_exists"`
-	ConfigSources []string      `json:"config_sources,omitempty"`
-	ConfigDir     string        `json:"config_dir"`
-	StateDir      string        `json:"state_dir"`
-	CacheDir      string        `json:"cache_dir"`
-	RepoRoot      string        `json:"repo_root"`
-	RepoRootFrom  string        `json:"repo_root_source,omitempty"`
-	Proxy         string        `json:"proxy,omitempty"`
-	ProxyDetail   string        `json:"proxy_detail,omitempty"`
-	Tools         InitToolStats `json:"tools"`
+	OS             string        `json:"os"`
+	Arch           string        `json:"arch"`
+	Distro         string        `json:"distro,omitempty"`
+	Shell          string        `json:"shell,omitempty"`
+	HomeDir        string        `json:"home"`
+	ConfigFile     string        `json:"config_file"`
+	ConfigExists   bool          `json:"config_exists"`
+	ConfigSources  []string      `json:"config_sources,omitempty"`
+	ConfigDir      string        `json:"config_dir"`
+	StateDir       string        `json:"state_dir"`
+	CacheDir       string        `json:"cache_dir"`
+	RepoRoot       string        `json:"repo_root"`
+	RepoRootFrom   string        `json:"repo_root_source,omitempty"`
+	MirrorRoot     string        `json:"mirror_root"`
+	MirrorRootFrom string        `json:"mirror_root_source,omitempty"`
+	Proxy          string        `json:"proxy,omitempty"`
+	ProxyDetail    string        `json:"proxy_detail,omitempty"`
+	Tools          InitToolStats `json:"tools"`
 }
 
 // InitToolStats 统计本机适用工具的装机情况。
@@ -91,6 +93,8 @@ type InitOptions struct {
 	Auto bool
 	// RepoRootGiven 表示仓库根目录已经由 `--repo-root` 明确给出：向导不再问它。
 	RepoRootGiven bool
+	// MirrorRootGiven 表示 mirror 根目录已经由 `--mirror-root` 明确给出：向导不再问它。
+	MirrorRootGiven bool
 	// NoProxy 由 init 的 --no-proxy 提供，写入向导创建的代理 profile。
 	NoProxy string
 	// ShellInstall 为 nil 表示"由向导决定"（交互时问一句，非交互时不装）；
@@ -102,7 +106,7 @@ type InitOptions struct {
 	OnPlan func(install.Plan) error
 }
 
-// InitSetup 记录向导里"环境准备"部分的结果（仓库根目录、代理）。
+// InitSetup 记录向导里"环境准备"部分的结果（仓库根目录、mirror 根目录、代理）。
 //
 // 单独成结构是为了让调用方能清楚地区分"用户这次改了什么"与"环境本来是什么"。
 type InitSetup struct {
@@ -110,6 +114,10 @@ type InitSetup struct {
 	RepoRoot string `json:"repo_root,omitempty"`
 	// RepoRootChanged 为真表示用户改了它，并已写进配置文件。
 	RepoRootChanged bool `json:"repo_root_changed,omitempty"`
+	// MirrorRoot 是这次生效的 mirror 根目录（默认 /data/repos，可留空沿用）。
+	MirrorRoot string `json:"mirror_root,omitempty"`
+	// MirrorRootChanged 为真表示用户改了它，并已写进配置文件。
+	MirrorRootChanged bool `json:"mirror_root_changed,omitempty"`
 	// ProxyConfigured 为真表示这次新建/更新了代理 profile 并启用。
 	ProxyConfigured bool   `json:"proxy_configured,omitempty"`
 	ProxyName       string `json:"proxy_name,omitempty"`
@@ -174,6 +182,7 @@ func (a *App) InitOverview(ctx context.Context) (InitOverview, error) {
 		CacheDir:      a.Paths.CacheDir,
 	}
 	ov.RepoRoot, ov.RepoRootFrom = a.RepoRoot()
+	ov.MirrorRoot, ov.MirrorRootFrom = a.MirrorRoot()
 	// 代理状态拿不到不算致命：概览只是展示，后面的安装自己会再解析一次。
 	if res, err := a.ProxyService().Active(); err == nil && res.Enabled() {
 		ov.Proxy = res.Name
@@ -325,7 +334,7 @@ const initProxyProfile = "default"
 //  3. 交互式：两个都问，默认值即当前生效值（代理默认空——地址里可能有凭据，
 //     回显默认值等于把密码打在屏幕上，见 AGENTS.md §7）。
 func (a *App) initSetup(ctx context.Context, opt InitOptions, overview *InitOverview) (InitSetup, error) {
-	setup := InitSetup{RepoRoot: overview.RepoRoot}
+	setup := InitSetup{RepoRoot: overview.RepoRoot, MirrorRoot: overview.MirrorRoot}
 	if opt.Auto || !opt.Prompter.Interactive() {
 		return setup, nil
 	}
@@ -353,6 +362,32 @@ func (a *App) initSetup(ctx context.Context, opt InitOptions, overview *InitOver
 			a.Cfg.Repo.Root = value
 			setup.RepoRootChanged = true
 			overview.RepoRoot, overview.RepoRootFrom = value, "config repo.root"
+		}
+	}
+
+	// mirror 根目录是可选配置：默认 /data/repos，留空/回车沿用当前值；
+	// 不用 mirror 功能的人可以直接跳过，不影响后续流程。
+	if !opt.MirrorRootGiven {
+		value, err := opt.Prompter.Input(ui.Question{
+			Title:       "Mirror 根目录（可留空）",
+			Description: "bare mirror 备份仓库存放位置（默认 /data/repos）；留空或回车沿用当前值，之后可用 bs config set mirror.root 修改",
+			Default:     overview.MirrorRoot,
+		})
+		if err != nil {
+			return setup, err
+		}
+		value = strings.TrimSpace(a.ExpandPath(value))
+		if value == "" {
+			value = overview.MirrorRoot
+		}
+		setup.MirrorRoot = value
+		if value != overview.MirrorRoot {
+			if _, err := a.ConfigSet("mirror.root", value, false); err != nil {
+				return setup, err
+			}
+			a.Cfg.Mirror.Root = value
+			setup.MirrorRootChanged = true
+			overview.MirrorRoot, overview.MirrorRootFrom = value, "config mirror.root"
 		}
 	}
 

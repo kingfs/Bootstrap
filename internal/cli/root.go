@@ -33,6 +33,7 @@ const AnnotationTolerateConfigErrors = "bs.tolerate-config-errors"
 type Options struct {
 	ConfigFile string
 	RepoRoot   string
+	MirrorRoot string
 	DryRun     bool
 	Yes        bool
 	JSON       bool
@@ -124,11 +125,12 @@ func (rt *Runtime) newRootCmd() *cobra.Command {
 		Short: "个人开发环境 bootstrap / 运维工具箱",
 		Long: `bs 用于在新机器上快速重建开发环境。
 
-它做四件事：
+它做五件事：
   1. 把仓库克隆/更新到统一目录布局（bs repo）
   2. 按平台安装/更新工具链（bs tool，M2 起）
   3. 管理代理 profile 并让它在当前 shell 立即生效（bs proxy）
   4. 用受管块的方式接管 shell 片段，不污染你的 rc（bs shell）
+  5. 把仓库 bare mirror 到本地做备份/离线缓存（bs mirror）
 
 所有会修改文件系统或外部状态的命令都支持 --dry-run 先看要做的事。`,
 		SilenceUsage:  true,
@@ -141,6 +143,7 @@ func (rt *Runtime) newRootCmd() *cobra.Command {
 	pf := cmd.PersistentFlags()
 	pf.StringVar(&rt.Opts.ConfigFile, "config", "", "指定配置文件（跳过分层搜索）")
 	pf.StringVar(&rt.Opts.RepoRoot, "repo-root", "", "覆盖配置中的 repo.root")
+	pf.StringVar(&rt.Opts.MirrorRoot, "mirror-root", "", "覆盖配置中的 mirror.root")
 	pf.BoolVar(&rt.Opts.DryRun, "dry-run", false, "只展示将要执行的操作，不产生任何修改")
 	pf.BoolVarP(&rt.Opts.Yes, "yes", "y", false, "自动回答所有确认；bs init 下表示全自动（连选什么都不问）")
 	pf.BoolVar(&rt.Opts.JSON, "json", false, "以 JSON 输出（便于脚本消费）")
@@ -166,6 +169,7 @@ func (rt *Runtime) newRootCmd() *cobra.Command {
 		rt.shellCmd(),
 		rt.envCmd(),
 		rt.repoCmd(),
+		rt.mirrorCmd(),
 		rt.toolCmd(),
 		rt.doctorCmd(),
 	)
@@ -224,6 +228,9 @@ func (rt *Runtime) init(cmd *cobra.Command) error {
 	}
 	if rt.Opts.RepoRoot != "" {
 		res.Config.Repo.Root = rt.Opts.RepoRoot
+	}
+	if rt.Opts.MirrorRoot != "" {
+		res.Config.Mirror.Root = rt.Opts.MirrorRoot
 	}
 
 	platform := hostinfo.Detect()

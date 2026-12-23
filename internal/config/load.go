@@ -40,6 +40,7 @@ var envBindings = map[string][]string{
 	"log.level":             {"BS_LOG_LEVEL"},
 	"log.color":             {"BS_LOG_COLOR", "NO_COLOR"},
 	"repo.root":             {"BS_REPO_ROOT"},
+	"mirror.root":           {"BS_MIRROR_ROOT"},
 	"repo.default_host":     {"BS_REPO_DEFAULT_HOST"},
 	"repo.clone.protocol":   {"BS_REPO_CLONE_PROTOCOL"},
 	"repo.pull.strategy":    {"BS_REPO_PULL_STRATEGY"},
@@ -147,6 +148,16 @@ func ApplyDerived(cfg *Config, paths Paths) {
 	cfg.Shell.SnippetsDir = fsx.ExpandPath(cfg.Shell.SnippetsDir, home)
 
 	cfg.Repo.Root = fsx.ExpandPath(cfg.Repo.Root, home)
+	if strings.TrimSpace(cfg.Mirror.Root) == "" {
+		cfg.Mirror.Root = DefaultMirrorRoot
+	}
+	cfg.Mirror.Root = fsx.ExpandPath(cfg.Mirror.Root, home)
+	if strings.TrimSpace(cfg.Mirror.Layout) == "" {
+		cfg.Mirror.Layout = DefaultMirrorLayout
+	}
+	if strings.TrimSpace(cfg.Mirror.LFS) == "" {
+		cfg.Mirror.LFS = "auto"
+	}
 	for i, p := range cfg.Tool.ExtraPath {
 		cfg.Tool.ExtraPath[i] = fsx.ExpandPath(p, home)
 	}

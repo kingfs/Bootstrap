@@ -30,13 +30,15 @@ func (rt *Runtime) initCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "新机器一把梭：认环境 → 配仓库根/代理 → 选工具 → 装好",
+		Short: "新机器一把梭：认环境 → 配仓库根/Mirror 根/代理 → 选工具 → 装好",
 		Long: `把"这台新机器变成熟悉的样子"串成一条命令。
 
 【交互式】有终端时逐项问你，全程全屏界面（Ctrl-C 取消；取消不算失败，退出码 0）：
   1. 仓库根目录 —— 显示当前默认值，回车沿用，也可以直接改成别的路径；
-  2. 代理地址   —— 可留空（留空＝不设置/不修改）；
-  3. 装哪些工具 —— 按套装（可多选，同一个工具只处理一次）/ 只补缺失 / 手工勾选 / 先不装。
+  2. Mirror 根目录 —— 可选项（默认 /data/repos）：bare mirror 的存放位置；回车沿用，
+     不用 mirror 功能可以不管，之后也能 bs config set mirror.root … 修改；
+  3. 代理地址   —— 可留空（留空＝不设置/不修改）；
+  4. 装哪些工具 —— 按套装（可多选，同一个工具只处理一次）/ 只补缺失 / 手工勾选 / 先不装。
      子菜单（选套装 / 手工勾选）里按 Shift+Tab 退回上一级，纯文本界面按 b。
   收尾把 bs 受管块写进 shell 启动文件（不再问一句），并提示 source 一下让它生效。
 
@@ -44,17 +46,19 @@ func (rt *Runtime) initCmd() *cobra.Command {
 管道、CI=1、--json、--non-interactive 这些"问不了"的环境里，没有 --yes 会以
 退出码 5 结束，绝不会卡在那里等输入：
 
-  bs init --yes                          # 全自动：默认套装 + 现有仓库根/代理
+  bs init --yes                          # 全自动：默认套装 + 现有仓库根/Mirror 根/代理
   bs init --yes --profile full           # 指定套装
   bs init --yes --profile base,golang    # 一次选多个套装（并集去重）
   bs init --yes --tools golang,ripgrep   # 只装这几个
   bs init --yes --missing-only           # 只补当前缺的
-  bs init --no-tools --yes               # 只做准备（配置/仓库根/受管块），不装工具
+  bs init --no-tools --yes               # 只做准备（配置/仓库根/Mirror 根/受管块），不装工具
   bs init --yes --repo-root ~/code       # 这次用别的仓库根（只对本次运行生效）
+  bs init --yes --mirror-root /data/mirrors  # 这次用别的 mirror 根（只对本次运行生效）
   bs init --dry-run                      # 只展示计划，一个字节都不写
 
-配置不存在时会直接生成默认配置（不再多问一句）。--yes 下仓库根目录与代理沿用
-配置里的现有值；想改就先执行 bs config set repo.root … / bs proxy add …。
+配置不存在时会直接生成默认配置（不再多问一句）。--yes 下仓库根目录、Mirror 根目录与代理
+沿用配置里的现有值；想改就先执行 bs config set repo.root … / bs config set mirror.root … /
+bs proxy add …。
 
 只用参数、仍保留"要执行吗"这一问（有终端时）：bs init --profile full
 
@@ -93,11 +97,12 @@ func (rt *Runtime) initCmd() *cobra.Command {
 				AssumeYes: rt.Opts.Yes || (rt.interactive() && !rt.app().Cfg.UI.Confirm),
 				// --yes 是"全自动"：连选什么、路径是什么都不问，直接按配置来。
 				// 少了这一条，help 里那句"bs init --yes # 不再问"就只在非终端里成立。
-				Auto:          rt.Opts.Yes,
-				RepoRootGiven: rt.Opts.RepoRoot != "",
-				NoProxy:       noProxy,
-				OnOverview:    rt.renderInitOverview,
-				OnPlan:        rt.renderInitPlan,
+				Auto:            rt.Opts.Yes,
+				RepoRootGiven:   rt.Opts.RepoRoot != "",
+				MirrorRootGiven: rt.Opts.MirrorRoot != "",
+				NoProxy:         noProxy,
+				OnOverview:      rt.renderInitOverview,
+				OnPlan:          rt.renderInitPlan,
 			}
 			switch {
 			case withShell:
@@ -184,6 +189,11 @@ func (rt *Runtime) renderInitOverview(ov app.InitOverview) error {
 		fmt.Fprintf(w, "（%s）", ov.RepoRootFrom)
 	}
 	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Mirror 根目录\t%s", ov.MirrorRoot)
+	if ov.MirrorRootFrom != "" {
+		fmt.Fprintf(w, "（%s）", ov.MirrorRootFrom)
+	}
+	fmt.Fprintln(w)
 	switch {
 	case ov.Proxy != "":
 		fmt.Fprintf(w, "代理\t%s", ov.Proxy)
@@ -216,6 +226,12 @@ func (rt *Runtime) renderInitResult(res app.InitResult) error {
 		fmt.Fprintf(rt.out(), "[dry-run] 会把仓库根目录写入配置：%s\n", res.Setup.RepoRoot)
 	case res.Setup.RepoRootChanged:
 		fmt.Fprintf(rt.out(), "仓库根目录已写入配置：%s\n", res.Setup.RepoRoot)
+	}
+	switch {
+	case res.Setup.MirrorRootChanged && rt.Opts.DryRun:
+		fmt.Fprintf(rt.out(), "[dry-run] 会把 mirror 根目录写入配置：%s\n", res.Setup.MirrorRoot)
+	case res.Setup.MirrorRootChanged:
+		fmt.Fprintf(rt.out(), "Mirror 根目录已写入配置：%s\n", res.Setup.MirrorRoot)
 	}
 	switch {
 	case res.Setup.ProxyConfigured && rt.Opts.DryRun:

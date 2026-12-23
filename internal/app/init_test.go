@@ -543,10 +543,11 @@ func TestInitWizardRepoRootAndProxy(t *testing.T) {
 	addFakeManager(t, a)
 
 	newRoot := filepath.Join(a.Paths.HomeDir, "code")
+	newMirrorRoot := filepath.Join(a.Paths.HomeDir, "mirrors")
 	const proxyURL = "http://127.0.0.1:7890"
 	p := &fakePrompter{
 		interactive: true,
-		inputs:      []string{newRoot, proxyURL},
+		inputs:      []string{newRoot, newMirrorRoot, proxyURL},
 		selects:     []string{"none"}, // 工具这步选"先不装"
 	}
 	res, err := a.Init(context.Background(), InitOptions{Prompter: p, AssumeYes: true})
@@ -559,6 +560,15 @@ func TestInitWizardRepoRootAndProxy(t *testing.T) {
 	}
 	if res.Overview.RepoRoot != newRoot {
 		t.Errorf("概览里的仓库根目录也该同步：%s", res.Overview.RepoRoot)
+	}
+	if !res.Setup.MirrorRootChanged || res.Setup.MirrorRoot != newMirrorRoot {
+		t.Errorf("mirror 根目录应当被改成 %s：%+v", newMirrorRoot, res.Setup)
+	}
+	if res.Overview.MirrorRoot != newMirrorRoot {
+		t.Errorf("概览里的 mirror 根目录也该同步：%s", res.Overview.MirrorRoot)
+	}
+	if got := a.Cfg.Mirror.Root; got != newMirrorRoot {
+		t.Errorf("本次运行应立刻用新的 mirror 根目录：%s", got)
 	}
 	if root, _ := a.RepoRoot(); root != newRoot {
 		t.Errorf("本次运行应立刻用新目录：%s", root)
@@ -579,6 +589,9 @@ func TestInitWizardRepoRootAndProxy(t *testing.T) {
 	if loaded.Config.Repo.Root != newRoot {
 		t.Errorf("repo.root 没写进配置：%q", loaded.Config.Repo.Root)
 	}
+	if loaded.Config.Mirror.Root != newMirrorRoot {
+		t.Errorf("mirror.root 没写进配置：%q", loaded.Config.Mirror.Root)
+	}
 	if got := loaded.Config.Proxy.Profiles["default"].HTTPSProxy; got != proxyURL {
 		t.Errorf("代理 profile 没写进配置：%q", got)
 	}
@@ -598,7 +611,7 @@ func TestInitWizardProxyMasksCredentials(t *testing.T) {
 	const proxyURL = "http://user:secret@127.0.0.1:7890"
 	p := &fakePrompter{
 		interactive: true,
-		inputs:      []string{a.Paths.HomeDir, proxyURL},
+		inputs:      []string{a.Paths.HomeDir, "", proxyURL},
 		selects:     []string{"none"},
 	}
 	res, err := a.Init(context.Background(), InitOptions{Prompter: p, AssumeYes: true})

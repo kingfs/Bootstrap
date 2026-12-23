@@ -79,6 +79,23 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	// mirror（bare mirror 命令集）
+	if strings.TrimSpace(c.Mirror.Layout) == "" {
+		fail("mirror.layout must not be empty")
+	} else {
+		if !strings.Contains(c.Mirror.Layout, "{{.Repo}}") {
+			fail("mirror.layout %q must reference {{.Repo}}", c.Mirror.Layout)
+		}
+		if _, err := giturl.RenderLayoutData(c.Mirror.Layout, giturl.LayoutData{
+			Host: "github.com", Owner: "owner", Repo: "repo",
+		}); err != nil {
+			fail("%v", err)
+		}
+	}
+	if !oneOf(c.Mirror.LFS, "auto", "always", "never") {
+		fail("mirror.lfs %q must be auto|always|never", c.Mirror.LFS)
+	}
+
 	// proxy
 	if c.Proxy.DefaultProfile != "" {
 		if _, ok := c.Proxy.Profiles[c.Proxy.DefaultProfile]; !ok {

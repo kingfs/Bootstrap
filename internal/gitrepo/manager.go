@@ -41,6 +41,8 @@ type Action string
 const (
 	ActionClone Action = "clone"
 	ActionPull  Action = "pull"
+	// ActionFetch 用于 bare mirror 的更新：只 fetch --prune，不 pull。
+	ActionFetch Action = "fetch"
 	ActionSkip  Action = "skip"
 )
 

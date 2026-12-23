@@ -36,6 +36,7 @@ type Config struct {
 	Version int           `mapstructure:"version" yaml:"version"`
 	Log     LogConfig     `mapstructure:"log" yaml:"log"`
 	Repo    RepoConfig    `mapstructure:"repo" yaml:"repo"`
+	Mirror  MirrorConfig  `mapstructure:"mirror" yaml:"mirror"`
 	Proxy   ProxyConfig   `mapstructure:"proxy" yaml:"proxy"`
 	Tool    ToolConfig    `mapstructure:"tool" yaml:"tool"`
 	Shell   ShellConfig   `mapstructure:"shell" yaml:"shell"`
@@ -131,6 +132,30 @@ type RepoConfig struct {
 	// 写进 ~/.ssh/known_hosts（TOFU）。默认开：干净机器上 ssh 的交互式确认
 	// 会让 `bs repo get` 看起来卡死（见 docs/design.md §9.3）。
 	TrustNewSSHHostKey bool `mapstructure:"trust_new_ssh_host_key" yaml:"trust_new_ssh_host_key"`
+}
+
+// DefaultMirrorRoot 是 mirror.root 的内置默认值。
+//
+// 用户明确要求默认放在 /data/repos；它只是一个可覆盖的约定，不要求目录预先存在
+// （首次 mirror get/convert 时按需创建）。Windows 等没有 /data 的机器可以在
+// `bs init` 里改，或事后 `bs config set mirror.root <路径>`。
+const DefaultMirrorRoot = "/data/repos"
+
+// DefaultMirrorLayout 是 bare mirror 的默认目录布局。
+//
+// 与 repo.layout 保持同样的 {{.Host}}/{{.Owner}}/{{.Repo}} 结构，只在仓库名后追加
+// `.git`，与 `git clone --mirror` 的惯例一致；支持 GitLab 多级 namespace。
+const DefaultMirrorLayout = "{{.Host}}/{{.Owner}}/{{.Repo}}.git"
+
+// MirrorConfig 控制 bare mirror 的存放和同步（`bs mirror`）。
+type MirrorConfig struct {
+	// Root 是 mirror 根目录；默认 /data/repos，支持 ~ 展开与 BS_MIRROR_ROOT。
+	Root string `mapstructure:"root" yaml:"root"`
+	// Layout 是 mirror 相对根目录的布局模板，必须包含 {{.Repo}}。
+	Layout string `mapstructure:"layout" yaml:"layout"`
+	// LFS 控制是否一并镜像 LFS 对象：auto（默认，有 git-lfs 时抓全部 LFS）|
+	// always（没有 git-lfs 直接报错）| never（跳过 LFS）。
+	LFS string `mapstructure:"lfs" yaml:"lfs"`
 }
 
 // ScanConfig 控制 `bs repo scan` / `bs repo sync` 怎么在仓库根目录下找仓库。
@@ -231,6 +256,11 @@ func Defaults() Config {
 			TrustNewSSHHostKey: true,
 			// gitlab.com 是公开的多级子组站点；内网自建服务由用户在配置里自己加。
 			Scan: ScanConfig{Depth: 2, SubgroupHosts: []string{"gitlab.com"}, SubgroupDepth: 4},
+		},
+		Mirror: MirrorConfig{
+			Root:   DefaultMirrorRoot,
+			Layout: DefaultMirrorLayout,
+			LFS:    "auto",
 		},
 		Proxy: ProxyConfig{
 			AutoApply:        true,
