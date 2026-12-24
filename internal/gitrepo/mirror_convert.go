@@ -454,19 +454,67 @@ func (m *Manager) convertSafety(ctx context.Context, source string) (convertSafe
 		rep.Issues = append(rep.Issues, fmt.Sprintf("stash 列表非空（%d 条）", len(lines)))
 	}
 
-	res, err = m.gitRun(ctx, nil, "--no-optional-locks", "-C", source, "rev-list", "--count", "HEAD", "--branches", "--tags", "--not", "--remotes=origin")
+	// 只统计本地分支/当前 HEAD 中不在 origin 远端分支里的提交，不把 refs/tags 算进来：
+	// 上游标签完全可能指向不在任何远端分支历史里的提交（例如上游重写主分支后仍保留的
+	// 老 v1.0.0 标签），把它当作"未推送的本地提交"会误报。本地新建/改动的标签会在
+	// 执行转换前用 ls-remote 与上游核对（见 localOnlyTags）。
+	res, err = m.gitRun(ctx, nil, "--no-optional-locks", "-C", source, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes=origin")
 	if err != nil {
 		return rep, fmt.Errorf("git rev-list unpushed: %w", err)
 	}
 	if n, aerr := strconv.Atoi(strings.TrimSpace(res.Stdout)); aerr == nil && n > 0 {
 		rep.Unpushed = n
 		rep.Issues = append(rep.Issues, fmt.Sprintf("有 %d 个未推送的本地提交（不在 origin 的远端跟踪引用中）", n))
-		logRes, lerr := m.gitRun(ctx, nil, "--no-optional-locks", "-C", source, "log", "--oneline", "--decorate", "--max-count=20", "HEAD", "--branches", "--tags", "--not", "--remotes=origin")
+		logRes, lerr := m.gitRun(ctx, nil, "--no-optional-locks", "-C", source, "log", "--oneline", "--decorate", "--max-count=20", "HEAD", "--branches", "--not", "--remotes=origin")
 		if lerr == nil {
 			rep.UnpushedLog = capLines(nonEmptyLines(logRes.Stdout), 20)
 		}
 	}
 	return rep, nil
+}
+
+// upstreamTagRefs 返回上游 tag ref 到对象 id 的映射（不含 peeled 的 ^{} 行）。
+func (m *Manager) upstreamTagRefs(ctx context.Context, source string, env map[string]string) (map[string]string, error) {
+	res, err := m.gitRun(ctx, env, "--no-optional-locks", "-C", source, "ls-remote", "--tags", "origin")
+	if err != nil {
+		return nil, err
+	}
+	refs := map[string]string{}
+	for _, line := range nonEmptyLines(res.Stdout) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || strings.HasSuffix(fields[1], "^{}") {
+			continue
+		}
+		refs[fields[1]] = fields[0]
+	}
+	return refs, nil
+}
+
+// localOnlyTags 返回本地与上游不一致的标签（上游没有，或指向不同对象）。
+//
+// 转换后的 fetch --prune +refs/*:refs/* 会按上游覆盖/删除这些标签，所以没有 --force
+// 时不能悄悄丢掉；上游存在但不在分支历史里的标签不在此列（见 convertSafety）。
+func (m *Manager) localOnlyTags(ctx context.Context, source string, env map[string]string) ([]string, error) {
+	res, err := m.gitRun(ctx, nil, "--no-optional-locks", "-C", source, "for-each-ref", "--format=%(refname) %(objectname)", "refs/tags")
+	if err != nil {
+		return nil, err
+	}
+	upstream, err := m.upstreamTagRefs(ctx, source, env)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, line := range nonEmptyLines(res.Stdout) {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if upstream[fields[0]] != fields[1] {
+			out = append(out, fields[0])
+		}
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func nonEmptyLines(s string) []string {
@@ -656,6 +704,13 @@ func (m *Manager) convertMirrorOne(ctx context.Context, plan MirrorConvertPlan, 
 	defaultBranch, err := m.remoteDefaultBranch(ctx, source, env)
 	if err != nil {
 		return "", fmt.Errorf("verify upstream origin: %w", err)
+	}
+	if !opts.Force {
+		if tags, terr := m.localOnlyTags(ctx, source, env); terr != nil {
+			return "", fmt.Errorf("check local-only tags: %w", terr)
+		} else if len(tags) > 0 {
+			return "", fmt.Errorf("source has tags that differ from upstream: %s (push or delete them, or re-run with --force to drop them)", strings.Join(tags, ", "))
+		}
 	}
 
 	// LFS 对象在移动前先抓到源仓库自己的 .git/lfs 里：移动 .git 时就一起带走了，

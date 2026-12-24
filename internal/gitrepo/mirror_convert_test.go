@@ -500,3 +500,80 @@ func TestMirrorConvertRejectsPartialClone(t *testing.T) {
 		t.Errorf("partial source should remain: %v", err)
 	}
 }
+
+// 上游标签可能指向不在任何远端分支历史里的提交（主线被重写后留下的旧版本标签）；
+// 这些提交不是“未推送的本地提交”，不能因此阻止转换。
+func TestMirrorConvertIgnoresUpstreamTagOutsideRemoteBranches(t *testing.T) {
+	root := t.TempDir()
+	f := newConvertFixture(t, root, "tagonly")
+	seed := filepath.Join(root, "tagonly-seed")
+	f.git("-C", seed, "checkout", "--orphan", "legacy")
+	if err := os.WriteFile(filepath.Join(seed, "legacy.txt"), []byte("legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.git("-C", seed, "add", "legacy.txt")
+	f.git("-C", seed, "-c", "commit.gpgsign=false", "commit", "-m", "legacy only")
+	f.git("-C", seed, "tag", "v0")
+	f.git("-C", seed, "push", "origin", "v0")
+	f.git("-C", seed, "checkout", "-q", "main")
+	f.git("-C", seed, "branch", "-D", "legacy")
+	// 让源 clone 拿到只挂标签、不在远端分支历史里的提交。
+	f.git("-C", f.source, "fetch", "origin", "--tags")
+	if got := f.git("-C", f.source, "rev-list", "--count", "HEAD", "--branches", "--tags", "--not", "--remotes=origin"); got == "0" {
+		t.Fatalf("fixture did not reproduce tag-only lineage")
+	}
+
+	plans, err := f.mgr.PlanMirrorConversions(context.Background(), []string{f.source}, f.opts())
+	if err != nil || len(plans) != 1 {
+		t.Fatalf("plan = %+v, err=%v", plans, err)
+	}
+	if plans[0].Action != MirrorConvertConvert || plans[0].Unpushed != 0 {
+		t.Fatalf("upstream tag-only history must not block convert: %+v", plans[0])
+	}
+	results, err := f.mgr.ApplyMirrorConversions(context.Background(), plans, f.opts())
+	if err != nil || len(results) != 1 || results[0].Status != "converted" {
+		t.Fatalf("convert = %+v, err=%v", results, err)
+	}
+	target := results[0].Plan.Target
+	if got, want := f.git("-C", target, "rev-parse", "refs/tags/v0"), f.git("-C", f.upstream, "rev-parse", "refs/tags/v0"); got != want {
+		t.Errorf("tag v0 = %s, want %s", got, want)
+	}
+}
+
+// 本地新建/改动（上游没有或对象不同）的标签会被转换后的 fetch --prune 覆盖/删除；
+// 没有 --force 时应拒绝，而不是悄悄丢掉。
+func TestMirrorConvertRefusesLocalOnlyTagUnlessForced(t *testing.T) {
+	root := t.TempDir()
+	f := newConvertFixture(t, root, "localtag")
+	f.git("-C", f.source, "tag", "local-only")
+
+	plans, err := f.mgr.PlanMirrorConversions(context.Background(), []string{f.source}, f.opts())
+	if err != nil || len(plans) != 1 || plans[0].Action != MirrorConvertConvert {
+		t.Fatalf("plan = %+v, err=%v", plans, err)
+	}
+	results, err := f.mgr.ApplyMirrorConversions(context.Background(), plans, f.opts())
+	if err == nil || len(results) != 1 || results[0].Status != "failed" {
+		t.Fatalf("apply with local-only tag = %+v, err=%v", results, err)
+	}
+	if !strings.Contains(err.Error(), "local-only") {
+		t.Errorf("error should name the local-only tag: %v", err)
+	}
+	if _, serr := os.Stat(f.source); serr != nil {
+		t.Errorf("source should remain after refusal: %v", serr)
+	}
+
+	forceOpts := f.opts()
+	forceOpts.Force = true
+	plans, err = f.mgr.PlanMirrorConversions(context.Background(), []string{f.source}, forceOpts)
+	if err != nil || len(plans) != 1 || plans[0].Action != MirrorConvertConvert {
+		t.Fatalf("force plan = %+v, err=%v", plans, err)
+	}
+	results, err = f.mgr.ApplyMirrorConversions(context.Background(), plans, forceOpts)
+	if err != nil || len(results) != 1 || results[0].Status != "converted" {
+		t.Fatalf("forced apply = %+v, err=%v", results, err)
+	}
+	target := results[0].Plan.Target
+	if tags := f.git("-C", target, "tag", "--list"); strings.Contains(tags, "local-only") {
+		t.Errorf("local-only tag should have been dropped with --force: %q", tags)
+	}
+}

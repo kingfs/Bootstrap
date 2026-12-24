@@ -192,8 +192,9 @@ func (rt *Runtime) mirrorConvertCmd() *cobra.Command {
 
 转换做什么：
   1. 从源仓库的 origin 推导 mirror 目标；origin 必须是可联网的上游地址；
-  2. 只读检查源是否有未提交改动/未跟踪文件、stash、未推送提交；默认只报告并跳过，
-     在最后汇总所有未执行的仓库。加 --force 才会丢弃这些本地内容继续转换；
+  2. 只读检查源是否有未提交改动/未跟踪文件、stash、未推送提交（不含上游标签指向的
+     分支外历史）；默认只报告并跳过，在最后汇总所有未执行的仓库。本地新建/改动的标签
+     会在执行时与上游核对，不一致同样拒绝。加 --force 才会丢弃这些本地内容继续转换；
   3. 把源仓库的 .git 直接移动到 mirror 目标（同文件系统时零复制；不重新下载对象），
      改成 bare + mirror refspec，origin 指回上游，然后 fetch --prune 做少量增量更新；
      一并抓取全部 LFS 对象（mirror.lfs）；
@@ -202,7 +203,8 @@ func (rt *Runtime) mirrorConvertCmd() *cobra.Command {
   源与 mirror.root 必须在同一文件系统（跨盘移动会失败，不会偷偷复制一份）。
 
 --dry-run 只做本地只读检查：不联网、不移动、不删除、不写索引。
-真正执行前会要求确认（非交互环境必须加 --yes）。`,
+真正执行前会要求确认（非交互环境必须加 --yes）。
+正常成功只打印一行结论；被跳过/冲突/失败时才展开原因与本地内容，-v 可看完整表格。`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateLFSFlag(opts.LFS); err != nil {
@@ -258,7 +260,7 @@ func (rt *Runtime) mirrorConvertCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.Root, "root", "", "mirror 根目录（默认取配置 mirror.root）")
-	cmd.Flags().BoolVar(&opts.Force, "force", false, "丢弃源仓库的未提交改动、stash 与未推送提交后继续转换")
+	cmd.Flags().BoolVar(&opts.Force, "force", false, "丢弃源仓库的未提交改动、stash、未推送提交与本地独占标签后继续转换")
 	cmd.Flags().StringVar(&opts.LFS, "lfs", "", "LFS 策略：auto|always|never（默认取配置 mirror.lfs）")
 	return cmd
 }
@@ -311,26 +313,70 @@ func renderMirrorConvertReport(rt *Runtime, report gitrepo.MirrorConvertReport) 
 		fmt.Fprintln(rt.out(), "没有发现可转换的仓库")
 		return nil
 	}
-	w := rt.newTable()
-	fmt.Fprintln(w, "STATUS\tSOURCE\tTARGET\tREASON")
+
+	verbose := rt.Opts.Verbose > 0
+	var pending []gitrepo.MirrorConvertResult
 	for _, e := range report.Entries {
-		reason := e.Message
-		if reason == "" {
-			reason = e.Plan.Reason
+		switch e.Status {
+		case "skipped", "conflict", "failed":
+			pending = append(pending, e)
 		}
-		target := e.Plan.Target
-		if target == "" {
-			target = "-"
+	}
+
+	if verbose {
+		// -v：保留完整表格，便于逐个仓库排查计划与原因。
+		w := rt.newTable()
+		fmt.Fprintln(w, "STATUS\tSOURCE\tTARGET\tREASON")
+		for _, e := range report.Entries {
+			reason := e.Message
+			if reason == "" {
+				reason = e.Plan.Reason
+			}
+			target := e.Plan.Target
+			if target == "" {
+				target = "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", e.Status, e.Plan.Source, target, reason)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", e.Status, e.Plan.Source, target, reason)
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	} else {
+		// 正常成功只给一行结论；完整表格留给 -v 或出错时的明细。
+		printMirrorConvertGroup(rt, report.Entries, "converted", "已转换")
+		printMirrorConvertGroup(rt, report.Entries, "planned", "计划转换")
 	}
-	if err := w.Flush(); err != nil {
-		return err
+
+	// 未执行的仓库是真正需要用户处理的信息：原因与本地内容都放出来，方便判断
+	// 是加 --force 丢弃，还是先手工处理。
+	if len(pending) > 0 {
+		fmt.Fprintf(rt.out(), "\n未执行的仓库（%d 个）：\n", len(pending))
+		for _, e := range pending {
+			msg := e.Message
+			if msg == "" {
+				msg = e.Plan.Reason
+			}
+			fmt.Fprintf(rt.out(), "  - [%s] %s：%s\n", e.Status, e.Plan.Source, msg)
+		}
+		hasForceable := false
+		for _, e := range pending {
+			if e.Plan.Action == gitrepo.MirrorConvertSkip && len(e.Plan.Issues) > 0 {
+				hasForceable = true
+			}
+		}
+		if hasForceable && !rt.Opts.DryRun {
+			fmt.Fprintln(rt.out(), "确认本地改动/未推送提交可以丢弃后，可加 --force 重新执行。")
+		}
 	}
-	// 未推送提交的 git log 是让用户确认"能不能丢"的关键证据；默认跳过的仓库、
-	// 以及 --force 丢弃了本地内容的仓库都要显示（最多 20 条，避免刷屏）。
+
+	// 本地内容明细只在需要时展开：出错的仓库、--force 丢弃了内容的仓库（这是不可逆
+	// 操作的证据），以及 -v 下的全部仓库。正常转换成功且没有丢弃任何内容的仓库不刷屏。
 	for _, e := range report.Entries {
-		show := e.Status == "skipped" || e.Status == "conflict" || e.Status == "failed" || e.Plan.Forced
+		show := verbose || e.Plan.Forced
+		switch e.Status {
+		case "skipped", "conflict", "failed":
+			show = true
+		}
 		if !show {
 			continue
 		}
@@ -374,40 +420,49 @@ func renderMirrorConvertReport(rt *Runtime, report gitrepo.MirrorConvertReport) 
 			parts = append(parts, fmt.Sprintf("%s %d", kv.label, counts[kv.status]))
 		}
 	}
-	fmt.Fprintf(rt.out(), "\n汇总：%s\n", strings.Join(parts, "，"))
+	// 全部成功时上面的一行结论已经说明数量；只有出错或 -v 才再打汇总。
+	if verbose || len(pending) > 0 {
+		fmt.Fprintf(rt.out(), "\n汇总：%s\n", strings.Join(parts, "，"))
+	}
 	if report.DryRun {
 		fmt.Fprintln(rt.out(), "dry-run：未移动、未删除、未写索引。")
-	}
-
-	// 最后统一汇总"没有执行"的仓库，方便逐个确认（--force 或手工处理后重跑）。
-	var pending []gitrepo.MirrorConvertResult
-	for _, e := range report.Entries {
-		switch e.Status {
-		case "skipped", "conflict", "failed":
-			pending = append(pending, e)
-		}
-	}
-	if len(pending) > 0 {
-		fmt.Fprintf(rt.out(), "\n未执行的仓库（%d 个）：\n", len(pending))
-		for _, e := range pending {
-			msg := e.Message
-			if msg == "" {
-				msg = e.Plan.Reason
-			}
-			fmt.Fprintf(rt.out(), "  - [%s] %s：%s\n", e.Status, e.Plan.Source, msg)
-		}
-		hasForceable := false
-		for _, e := range pending {
-			if e.Plan.Action == gitrepo.MirrorConvertSkip && len(e.Plan.Issues) > 0 {
-				hasForceable = true
-			}
-		}
-		if hasForceable && !rt.Opts.DryRun {
-			fmt.Fprintln(rt.out(), "确认本地改动/未推送提交可以丢弃后，可加 --force 重新执行。")
-		}
 	}
 	for _, warning := range report.IndexWarnings {
 		fmt.Fprintf(rt.errOut(), "警告：%s\n", warning)
 	}
 	return nil
+}
+
+// printMirrorConvertGroup 把同一状态的仓库合并成一行结论；多个时才逐行列出源与目标。
+func printMirrorConvertGroup(rt *Runtime, entries []gitrepo.MirrorConvertResult, status, label string) {
+	var group []gitrepo.MirrorConvertResult
+	forced := false
+	for _, e := range entries {
+		if e.Status != status {
+			continue
+		}
+		group = append(group, e)
+		if e.Plan.Forced {
+			forced = true
+		}
+	}
+	if len(group) == 0 {
+		return
+	}
+	note := ""
+	if forced {
+		note = "（--force 将丢弃本地改动/未推送提交）"
+		if status == "converted" {
+			note = "（--force 已丢弃本地改动/未推送提交）"
+		}
+	}
+	if len(group) == 1 {
+		e := group[0]
+		fmt.Fprintf(rt.out(), "%s 1 个仓库%s：%s → %s\n", label, note, e.Plan.Source, orDash(e.Plan.Target))
+		return
+	}
+	fmt.Fprintf(rt.out(), "%s %d 个仓库%s：\n", label, len(group), note)
+	for _, e := range group {
+		fmt.Fprintf(rt.out(), "  %s → %s\n", e.Plan.Source, orDash(e.Plan.Target))
+	}
 }

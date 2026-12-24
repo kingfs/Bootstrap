@@ -1478,10 +1478,13 @@ bs repo merge --to <主根> --from <副根>... [--depth N] [--dry-run]  # 多根
      而不是同步旧 clone。目标已存在且已是 bare mirror → 幂等 skip；其它已存在内容 → 冲突。
      同一批里两个源指向同一目标 → 后者冲突。
   3. 安全预检（只读 git 命令，`--no-optional-locks`）：未提交改动/未跟踪文件、stash、
-     未推送提交（`rev-list --count HEAD --branches --tags --not --remotes=origin`，并附带
-     `git log --oneline --decorate`，最多 20 条）、linked worktree。有前几项且没有 `--force`
-     时只产生可读报告并 skip；最后汇总所有未执行仓库；`--force` 才丢弃这些本地内容（仍然
-     拒绝 linked worktree）。目标/源重叠、目标非空非 mirror 一律不覆盖。
+     未推送提交（`rev-list --count HEAD --branches --not --remotes=origin`，并附带
+     `git log --oneline --decorate`，最多 20 条；不含 `refs/tags`，因为上游标签可能指向
+     不在任何远端分支历史里的提交，不能当成未推送的本地提交）、linked worktree。有前几项且
+     没有 `--force` 时只产生可读报告并 skip；最后汇总所有未执行仓库；`--force` 才丢弃这些
+     本地内容（仍然拒绝 linked worktree）。本地新建/改动（与上游 `ls-remote --tags` 的对象
+     id 不一致）的标签在执行阶段也会拒绝，除非 `--force`。目标/源重叠、目标非空非 mirror
+     一律不覆盖。
   4. 执行：先 `ls-remote --symref origin HEAD` 验证上游并取得默认分支；LFS 模式下先在源
      `.git/lfs` 里 `git lfs fetch --all origin`（失败在移动前中止）；保存全部 refs/HEAD 与
      config 快照后，`os.Rename(源/.git, 目标)`——**同文件系统内零复制**，对象文件 inode 不变，
@@ -1498,6 +1501,8 @@ bs repo merge --to <主根> --from <副根>... [--depth N] [--dry-run]  # 多根
      成功后若源 clone 记录在 `repo.root` 索引里，移除旧条目（失败只警告）。
   5. `--dry-run` 只做本地只读预检（不联网、不移动/删除、不写索引）；真执行前走
      `confirmDestructive`，非交互要 `--yes`。部分成功/有未执行仓库 → 退出码 3。
+     默认输出只在正常成功时给一行结论；跳过/冲突/失败才展开原因与本地内容，`-v` 才打印
+     逐仓库完整表格（避免成功路径刷屏、出错时缺少排查信息）。
 - 测试：真实 git 使用本地 bare 上游 + `file://localhost` 远端（无需外网；`git-lfs` 可用时
   用本地 file 远端覆盖 LFS 抓取/转换，缺失则 Skip）；fake Runner 覆盖命令计划；断言
   dry-run 零写入、转换后对象 inode 不变、origin 指回上游、后续 `mirror sync` 能继续更新、

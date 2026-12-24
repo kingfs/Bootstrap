@@ -135,8 +135,11 @@ func TestMirrorConvertDryRunAndConfirm(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("dry-run exit=%d\nstdout=%s\nstderr=%s", code, out, stderr)
 	}
-	if !strings.Contains(out, "planned") || !strings.Contains(out, "dry-run") {
+	if !strings.Contains(out, "计划转换") || !strings.Contains(out, "dry-run") {
 		t.Errorf("dry-run report should show planned + dry-run:\n%s", out)
+	}
+	if strings.Contains(out, "STATUS") {
+		t.Errorf("dry-run success should not print the verbose table:\n%s", out)
 	}
 	if _, err := os.Stat(f.source); err != nil {
 		t.Errorf("dry-run should keep source: %v", err)
@@ -159,8 +162,12 @@ func TestMirrorConvertDryRunAndConfirm(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("convert exit=%d\nstdout=%s\nstderr=%s", code, out, stderr)
 	}
-	if !strings.Contains(out, "converted") || !strings.Contains(out, "已转换") {
+	if !strings.Contains(out, "已转换") {
 		t.Errorf("convert report:\n%s", out)
+	}
+	// 正常成功只保留结论行，不再刷整张表格。
+	if strings.Contains(out, "STATUS") {
+		t.Errorf("successful convert should stay quiet:\n%s", out)
 	}
 	if _, err := os.Stat(f.source); !os.IsNotExist(err) {
 		t.Errorf("source should be removed after convert: %v", err)
@@ -227,7 +234,7 @@ func TestMirrorConvertDirtyReportAndForce(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("forced convert exit=%d\nstdout=%s\nstderr=%s", code, out, stderr)
 	}
-	if !strings.Contains(out, "converted") || !strings.Contains(out, "--force") {
+	if !strings.Contains(out, "已转换") || !strings.Contains(out, "--force") {
 		t.Errorf("forced report:\n%s", out)
 	}
 	if _, err := os.Stat(f.source); !os.IsNotExist(err) {
