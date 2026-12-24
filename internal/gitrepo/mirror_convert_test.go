@@ -168,18 +168,35 @@ func TestMirrorConvertMovesObjectsAndSyncsFromUpstream(t *testing.T) {
 		t.Errorf("refs after sync = %q", refs)
 	}
 
-	// 再克隆一份同一上游的普通 clone 来 convert：目标已是 mirror → 幂等跳过，源保留。
+	// 再克隆一份同一上游的普通 clone 来 convert：目标已是 mirror → 更新目标后删源，
+	// 最终只保留 mirror（不能留两份）。
+	seed = filepath.Join(root, "demo-seed")
+	f.git("-C", seed, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(seed, "a.txt"), []byte("a3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.git("-C", seed, "add", "a.txt")
+	f.git("-C", seed, "-c", "commit.gpgsign=false", "commit", "-m", "upstream three")
+	f.git("-C", seed, "push", "-q", "origin", "main")
+
 	again := filepath.Join(root, "src", "again")
 	f.git("clone", f.originURL, again)
 	plans, err = f.mgr.PlanMirrorConversions(ctx, []string{again}, f.opts())
 	if err != nil {
 		t.Fatalf("PlanMirrorConversions again: %v", err)
 	}
-	if len(plans) != 1 || plans[0].Action != MirrorConvertSkip || !strings.Contains(plans[0].Reason, "已是 bare mirror") {
-		t.Fatalf("idempotent plan = %+v", plans)
+	if len(plans) != 1 || plans[0].Action != MirrorConvertConvert || !plans[0].Merge {
+		t.Fatalf("merge plan = %+v", plans)
 	}
-	if _, err := os.Stat(again); err != nil {
-		t.Errorf("skipped source should remain: %v", err)
+	mergeRes, err := f.mgr.ApplyMirrorConversions(ctx, plans, f.opts())
+	if err != nil || len(mergeRes) != 1 || mergeRes[0].Status != "converted" {
+		t.Fatalf("merge result = %+v, err=%v", mergeRes, err)
+	}
+	if _, err := os.Stat(again); !os.IsNotExist(err) {
+		t.Errorf("source clone should be removed after merge, stat err=%v", err)
+	}
+	if got, want := f.git("-C", target, "rev-parse", "main"), f.git("-C", f.upstream, "rev-parse", "main"); got != want {
+		t.Errorf("target main after merge = %s, want upstream %s", got, want)
 	}
 }
 
@@ -575,5 +592,53 @@ func TestMirrorConvertRefusesLocalOnlyTagUnlessForced(t *testing.T) {
 	target := results[0].Plan.Target
 	if tags := f.git("-C", target, "tag", "--list"); strings.Contains(tags, "local-only") {
 		t.Errorf("local-only tag should have been dropped with --force: %q", tags)
+	}
+}
+
+func TestMirrorConvertMergeRefusesLocalChangesUnlessForced(t *testing.T) {
+	root := t.TempDir()
+	f := newConvertFixture(t, root, "mergedirty")
+	ctx := context.Background()
+	mopts := MirrorOptions{Root: f.mirrorRoot, LFS: "never"}
+	mp, err := f.mgr.PlanMirror(f.originURL, f.mirrorRoot, mopts)
+	if err != nil {
+		t.Fatalf("plan mirror: %v", err)
+	}
+	// PlanMirror 的 CloneURL 会用配置里的默认协议（测试里是 https）；这里直接用
+	// 源 origin 的 file:// 地址建出目标 mirror，验证"目标已存在"的合并路径。
+	f.git("clone", "--mirror", f.originURL, mp.Path)
+	if err := os.WriteFile(filepath.Join(f.source, "local.txt"), []byte("local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.git("-C", f.source, "add", "local.txt")
+	f.git("-C", f.source, "-c", "commit.gpgsign=false", "commit", "-m", "local only")
+
+	plans, err := f.mgr.PlanMirrorConversions(ctx, []string{f.source}, f.opts())
+	if err != nil || len(plans) != 1 {
+		t.Fatalf("plan = %+v, err=%v", plans, err)
+	}
+	if plans[0].Action != MirrorConvertSkip || !plans[0].Merge || len(plans[0].Issues) == 0 {
+		t.Fatalf("dirty merge plan = %+v", plans[0])
+	}
+	results, err := f.mgr.ApplyMirrorConversions(ctx, plans, f.opts())
+	if err != nil || len(results) != 1 || results[0].Status != "skipped" {
+		t.Fatalf("dirty merge apply = %+v, err=%v", results, err)
+	}
+	if _, serr := os.Stat(f.source); serr != nil {
+		t.Errorf("source should remain when merge is skipped: %v", serr)
+	}
+
+	forceOpts := f.opts()
+	forceOpts.Force = true
+	plans, err = f.mgr.PlanMirrorConversions(ctx, []string{f.source}, forceOpts)
+	if err != nil || len(plans) != 1 || plans[0].Action != MirrorConvertConvert || !plans[0].Merge || !plans[0].Forced {
+		t.Fatalf("force merge plan = %+v, err=%v", plans, err)
+	}
+	results, err = f.mgr.ApplyMirrorConversions(ctx, plans, forceOpts)
+	if err != nil || len(results) != 1 || results[0].Status != "converted" {
+		t.Fatalf("force merge apply = %+v, err=%v", results, err)
+	}
+	if _, serr := os.Stat(f.source); !os.IsNotExist(serr) {
+		t.Errorf("source should be removed after forced merge: %v", serr)
 	}
 }

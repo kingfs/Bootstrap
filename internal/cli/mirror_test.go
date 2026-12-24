@@ -257,6 +257,100 @@ func TestMirrorSyncMissingRootIsPrecondition(t *testing.T) {
 	}
 }
 
+func TestMirrorGetWritesIndexAndScanRebuilds(t *testing.T) {
+	f := newCLIMirrorFixture(t, "indexed")
+	target := manualMirrorTarget(t, f)
+	code, _, stderr := run(t, f.rt, "mirror", "get", f.originURL)
+	if code != ExitOK {
+		t.Fatalf("mirror get exit=%d\nstderr=%s", code, stderr)
+	}
+	targets := findCLIMirrorTargets(t, f.mirrorRoot)
+	if len(targets) != 1 {
+		t.Fatalf("expected one mirror target, got %v", targets)
+	}
+	if targets[0] != target {
+		t.Fatalf("mirror target = %s, want %s", targets[0], target)
+	}
+	code, out, stderr := run(t, f.rt, "mirror", "list")
+	if code != ExitOK || !strings.Contains(out, target) {
+		t.Fatalf("mirror get should update mirrors.db immediately: code=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+
+	// 删掉索引后 list 必须提示先 scan，而不是偷偷扫描目录。
+	dbPath := filepath.Join(f.mirrorRoot, ".bootstrap", "mirrors.db")
+	if err := os.Remove(dbPath); err != nil {
+		t.Fatalf("remove mirrors.db: %v", err)
+	}
+	code, _, stderr = run(t, f.rt, "mirror", "list")
+	if code != ExitPrecondition {
+		t.Fatalf("mirror list without index exit=%d, want %d\nstderr=%s", code, ExitPrecondition, stderr)
+	}
+	if !strings.Contains(stderr, "mirror scan") {
+		t.Errorf("missing index message should point to mirror scan:\n%s", stderr)
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("read-only list recreated mirrors.db: %v", err)
+	}
+
+	code, out, stderr = run(t, f.rt, "mirror", "scan", "--dry-run")
+	if code != ExitOK || !strings.Contains(out, "dry-run") {
+		t.Fatalf("mirror scan --dry-run: code=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("dry-run scan created mirrors.db: %v", err)
+	}
+	code, out, stderr = run(t, f.rt, "mirror", "scan")
+	if code != ExitOK || !strings.Contains(out, "已扫描") || !strings.Contains(out, "索引已更新") {
+		t.Fatalf("mirror scan: code=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+	code, out, stderr = run(t, f.rt, "mirror", "list")
+	if code != ExitOK || !strings.Contains(out, target) {
+		t.Fatalf("mirror list after scan: code=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+}
+
+func TestMirrorConvertMergesIntoExistingMirror(t *testing.T) {
+	f := newCLIMirrorFixture(t, "merge")
+	if code, out, stderr := run(t, f.rt, "repo", "scan"); code != ExitOK {
+		t.Fatalf("repo scan exit=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+	target := manualMirrorTarget(t, f)
+	f.addUpstreamCommit(t)
+
+	code, out, stderr := run(t, f.rt, "mirror", "convert", f.source, "--yes")
+	if code != ExitOK || !strings.Contains(out, "已转换") {
+		t.Fatalf("merge convert exit=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+	if _, err := os.Stat(f.source); !os.IsNotExist(err) {
+		t.Errorf("source should be removed after merge convert: %v", err)
+	}
+	if got, want := cliGit(t, target, "rev-parse", "main"), cliGit(t, f.upstream, "rev-parse", "main"); got != want {
+		t.Errorf("target main = %s, want upstream %s", got, want)
+	}
+	// 源 clone 已删除，repos.db 里对应的旧条目也要消失。
+	code, out, stderr = run(t, f.rt, "repo", "list", "--json")
+	if code != ExitOK || strings.Contains(out, f.source) {
+		t.Fatalf("repo index should drop converted source: code=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+	// 目标 mirror 必须在 mirrors.db 里，list 直接能查到。
+	code, out, stderr = run(t, f.rt, "mirror", "list", "--json")
+	if code != ExitOK || !strings.Contains(out, target) {
+		t.Fatalf("mirrors.db should contain target: code=%d\nstdout=%s\nstderr=%s", code, out, stderr)
+	}
+}
+
+// manualMirrorTarget 用原生 git clone --mirror 建一个目标 mirror，模拟
+// "用户之前已经建过 mirror"的现场（不经过 bs，因此 mirrors.db 也还不存在）。
+func manualMirrorTarget(t *testing.T, f *cliMirrorFixture) string {
+	t.Helper()
+	target := filepath.Join(f.mirrorRoot, "localhost", strings.TrimPrefix(f.upstream, "/"))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cliGit(t, f.root, "clone", "--mirror", f.originURL, target)
+	return target
+}
+
 func findCLIMirrorTargets(t *testing.T, root string) []string {
 	t.Helper()
 	var out []string

@@ -68,6 +68,8 @@ type MirrorConvertPlan struct {
 	Stash       bool     `json:"stash,omitempty"`
 	Unpushed    int      `json:"unpushed_commits,omitempty"`
 	Forced      bool     `json:"forced,omitempty"`
+	// Merge 表示目标已经是 bare mirror：不移动源 .git，而是更新目标后删除源 clone。
+	Merge bool `json:"merge,omitempty"`
 	// Shallow 表示源是浅克隆；转换后会 `fetch --unshallow` 补全历史再当 mirror 用。
 	Shallow bool `json:"shallow,omitempty"`
 }
@@ -285,7 +287,9 @@ func (m *Manager) planMirrorConvertOne(ctx context.Context, source, root string,
 		return plan, nil
 	}
 
-	// 目标状态：不存在/空目录可转换；已是 mirror 则幂等跳过；其他一律不覆盖。
+	// 目标状态：不存在/空目录可转换；已是 mirror 则合并（更新目标后删源）；
+	// 其他一律不覆盖。
+	mergeTarget := false
 	if info, lerr := os.Lstat(target); lerr == nil {
 		switch {
 		case info.Mode()&os.ModeSymlink != 0:
@@ -293,9 +297,7 @@ func (m *Manager) planMirrorConvertOne(ctx context.Context, source, root string,
 			plan.Reason = fmt.Sprintf("目标 %s 是符号链接，未覆盖", target)
 			return plan, nil
 		case info.IsDir() && isBareMirrorDir(target):
-			plan.Action = MirrorConvertSkip
-			plan.Reason = fmt.Sprintf("目标 %s 已是 bare mirror，无需转换（可用 `bs mirror sync` 更新）", target)
-			return plan, nil
+			mergeTarget = true
 		case info.IsDir() && isDirEmpty(target):
 			// 允许；执行时先移除空目录再 move。
 		default:
@@ -305,6 +307,22 @@ func (m *Manager) planMirrorConvertOne(ctx context.Context, source, root string,
 		}
 	} else if !os.IsNotExist(lerr) {
 		return plan, fmt.Errorf("stat target %s: %w", target, lerr)
+	}
+	if mergeTarget {
+		// 目标已是 mirror 时整条路线变成"更新目标 + 删源"，必须先确认它确实是
+		// 同一个上游的 mirror，避免把源的本地内容删掉却更新了另一个仓库。
+		torigin, terr := m.mirrorSourceOrigin(ctx, target)
+		if terr != nil {
+			plan.Action = MirrorConvertConflict
+			plan.Reason = fmt.Sprintf("目标 %s 是 bare mirror，但读取其 origin 失败: %v", target, terr)
+			return plan, nil
+		}
+		tref, terr := parseRemote(torigin)
+		if terr != nil || !strings.EqualFold(tref.Slug(), ref.Slug()) {
+			plan.Action = MirrorConvertConflict
+			plan.Reason = fmt.Sprintf("目标 %s 的 origin（%s）与源不是同一个仓库，未合并", target, torigin)
+			return plan, nil
+		}
 	}
 
 	shallow, serr := m.isShallowRepo(ctx, source)
@@ -348,6 +366,7 @@ func (m *Manager) planMirrorConvertOne(ctx context.Context, source, root string,
 	plan.StashLines = safety.StashLines
 	plan.UnpushedLog = safety.UnpushedLog
 	plan.Issues = safety.Issues
+	plan.Merge = mergeTarget
 
 	if len(safety.Issues) > 0 && !opts.Force {
 		plan.Action = MirrorConvertSkip
@@ -358,7 +377,13 @@ func (m *Manager) planMirrorConvertOne(ctx context.Context, source, root string,
 	switch {
 	case len(safety.Issues) > 0:
 		plan.Forced = true
-		plan.Reason = "将转换并删除源 clone（--force 丢弃本地改动/未推送提交）"
+		if mergeTarget {
+			plan.Reason = "将更新已有 mirror 并删除源 clone（--force 丢弃本地改动/未推送提交）"
+		} else {
+			plan.Reason = "将转换并删除源 clone（--force 丢弃本地改动/未推送提交）"
+		}
+	case mergeTarget:
+		plan.Reason = "目标已是 bare mirror，将更新目标并删除源 clone"
 	case shallow:
 		plan.Reason = "将转换并删除源 clone（源是浅克隆，会补全历史）"
 	default:
@@ -558,14 +583,24 @@ func (m *Manager) ApplyMirrorConversions(ctx context.Context, plans []MirrorConv
 				res.Message = "dry-run：未移动、未删除任何仓库"
 				break
 			}
-			note, err := m.convertMirrorOne(ctx, plan, opts)
+			var note string
+			var err error
+			if plan.Merge {
+				note, err = m.mergeMirrorIntoExisting(ctx, plan, opts)
+			} else {
+				note, err = m.convertMirrorOne(ctx, plan, opts)
+			}
 			if err != nil {
 				res.Status = "failed"
 				res.Message = err.Error()
 				errs = append(errs, fmt.Errorf("%s: %w", plan.Source, err))
 			} else {
 				res.Status = "converted"
-				res.Message = "已转换为 bare mirror 并删除源 clone"
+				if plan.Merge {
+					res.Message = "已更新已有 mirror 并删除源 clone"
+				} else {
+					res.Message = "已转换为 bare mirror 并删除源 clone"
+				}
 				if plan.Forced {
 					res.Message += "（--force 已丢弃本地改动/未推送提交）"
 				}
@@ -641,6 +676,77 @@ func (m *Manager) restoreMirrorRefs(ctx context.Context, path string, env map[st
 		}
 	}
 	return nil
+}
+
+// mergeMirrorIntoExisting 处理"目标已是 bare mirror、源 clone 也还在"的转换：
+// 先把目标从上游同步到最新，成功后再删除源 clone。
+//
+// 这里不移动源的 .git（目标本来就有自己的对象库），也不会把源里未推送的本地内容
+// 搬到目标；因此源有未提交改动/stash/未推送提交/本地独占标签时仍然默认拒绝，
+// 只有 --force 才丢弃。
+func (m *Manager) mergeMirrorIntoExisting(ctx context.Context, plan MirrorConvertPlan, opts MirrorConvertOptions) (string, error) {
+	source, target := filepath.Clean(plan.Source), filepath.Clean(plan.Target)
+	if !isPrimaryCheckout(source) {
+		return "", fmt.Errorf("source %s is no longer a primary checkout", source)
+	}
+	if !isBareMirrorDir(target) {
+		return "", fmt.Errorf("target %s is no longer a bare mirror; refusing to merge", target)
+	}
+	origin, err := m.mirrorSourceOrigin(ctx, source)
+	if err != nil {
+		return "", err
+	}
+	ref, err := parseRemote(origin)
+	if err != nil {
+		return "", errors.New("origin is not a network repository URL")
+	}
+	targetOrigin, err := m.mirrorSourceOrigin(ctx, target)
+	if err != nil {
+		return "", fmt.Errorf("read target origin: %w", err)
+	}
+	tref, err := parseRemote(targetOrigin)
+	if err != nil || !strings.EqualFold(tref.Slug(), ref.Slug()) {
+		return "", fmt.Errorf("target %s origin does not match source origin %s", target, origin)
+	}
+	if wt, err := m.linkedWorktrees(ctx, source); err != nil {
+		return "", fmt.Errorf("check worktrees: %w", err)
+	} else if wt {
+		return "", fmt.Errorf("%s 还有 linked worktree，先 `git worktree remove` 再转换", source)
+	}
+	if !opts.Force {
+		safety, err := m.convertSafety(ctx, source)
+		if err != nil {
+			return "", fmt.Errorf("re-check source: %w", err)
+		}
+		if len(safety.Issues) > 0 {
+			return "", fmt.Errorf("源仓库在规划后发生变化，未转换：%s", strings.Join(safety.Issues, "；"))
+		}
+		_, env := m.prepareSSHFor(ctx, source, "origin")
+		if tags, err := m.localOnlyTags(ctx, source, env); err != nil {
+			return "", fmt.Errorf("check local-only tags: %w", err)
+		} else if len(tags) > 0 {
+			return "", fmt.Errorf("source has tags that differ from upstream: %s (push or delete them, or re-run with --force to drop them)", strings.Join(tags, ", "))
+		}
+	}
+	mode := m.mirrorLFSMode(opts.mirrorOptions())
+	if mode == "always" && !hasGitLFS() {
+		return "", errors.New("mirror.lfs=always requires git-lfs in PATH")
+	}
+	if mode == "auto" && !hasGitLFS() && m.mirrorUsesLFS(ctx, source) {
+		return "", errors.New("source contains LFS pointers but git-lfs is not installed; install git-lfs or set mirror.lfs=never")
+	}
+	mopts := opts.mirrorOptions()
+	out, err := m.ApplyMirror(ctx, m.mirrorPlanUpdate(target, mopts), mopts)
+	if err != nil {
+		return "", fmt.Errorf("update existing mirror %s: %w", target, err)
+	}
+	if out.Status == "failed" {
+		return "", fmt.Errorf("update existing mirror %s: %s", target, out.Message)
+	}
+	if err := os.RemoveAll(source); err != nil {
+		return "", fmt.Errorf("mirror updated at %s, but failed to remove source %s: %w", target, source, err)
+	}
+	return out.Note, nil
 }
 
 // convertMirrorOne 完成单个仓库的转换：预检 -> 移动 .git -> 改成 mirror 配置 -> fetch/LFS -> 删除源工作区。

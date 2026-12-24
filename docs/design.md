@@ -1457,10 +1457,15 @@ bs repo merge --to <主根> --from <副根>... [--depth N] [--dry-run]  # 多根
 - `bs mirror get <repo>...`：目标不存在/空目录 → `git clone --mirror <url> <path>`；
   目标已是 bare mirror → `fetch --prune origin +refs/*:refs/*`；普通 clone/非仓库目录 →
   skip 并提示用 `convert`，绝不覆盖。目录布局与 `bs repo get` 的输入归一化共用 `pkg/giturl`。
+  成功后把目标写入 `<mirror.root>/.bootstrap/mirrors.db`。
 - 更新语义：显式 `+refs/*:refs/*` 与 `--prune` 让上游强推/重命名/删除的分支和标签被覆盖/清理；
   不执行 pull（没有工作区/当前分支）。结果用 `for-each-ref` 摘要比较，区分 `updated` /
   `up-to-date`。`bs mirror sync` 按 `repo.scan.*` 的站点层数发现 mirror，只同步 origin
-  主机在 `repo.hosts` 中的仓库，并发与退出码规则沿用 `repo sync`。
+  主机在 `repo.hosts` 中的仓库，并发与退出码规则沿用 `repo sync`；同步后刷新 mirrors.db。
+- **mirror 索引**：`<mirror.root>/.bootstrap/mirrors.db`（SQLite，与 `repo.root` 的
+  `repos.db` 对称）。字段为 path/origin/default_branch/refs；`mirror get`、`mirror convert`、
+  `mirror sync` 自动 upsert，`bs mirror scan` 按站点层数扫描后事务性重建（`--dry-run` 不写），
+  `bs mirror list` 只读数据库、不扫描目录；索引缺失时提示先 `mirror scan`，不会偷偷扫描。
 - **LFS**：`git clone --mirror` 不会下载 LFS 对象；后续的同步在 git fetch 后执行
   `git -C <mirror> lfs fetch --all origin`（`--all` 抓所有 ref 可达提交的 LFS 对象，
   忽略 include/exclude）。bare mirror 的对象落在 `<mirror>/lfs/objects`（普通 clone 是
@@ -1475,8 +1480,9 @@ bs repo merge --to <主根> --from <副根>... [--depth N] [--dry-run]  # 多根
      的 `.git` 文件条目会报告并拒绝，而不是忽略。
   2. 目标路径**从源的 `origin` 推导**（不是源路径）；`origin` 必须是可解析的网络仓库 URL。
      这样才能保证转换后 mirror 的 origin 指回上游，后续 `bs mirror sync` 才是从上游更新，
-     而不是同步旧 clone。目标已存在且已是 bare mirror → 幂等 skip；其它已存在内容 → 冲突。
-     同一批里两个源指向同一目标 → 后者冲突。
+     而不是同步旧 clone。目标已存在且已是 bare mirror → 视为"合并"：先把目标更新到上游最新、
+     成功后再删除源 clone（最终只留目标；目标 origin 必须与源是同一仓库，否则冲突）；
+     其它已存在内容 → 冲突。同一批里两个源指向同一目标 → 后者冲突。
   3. 安全预检（只读 git 命令，`--no-optional-locks`）：未提交改动/未跟踪文件、stash、
      未推送提交（`rev-list --count HEAD --branches --not --remotes=origin`，并附带
      `git log --oneline --decorate`，最多 20 条；不含 `refs/tags`，因为上游标签可能指向
@@ -1499,15 +1505,19 @@ bs repo merge --to <主根> --from <副根>... [--depth N] [--dry-run]  # 多根
      refs/HEAD/config 并把 `.git` 移回源目录，源仍可用；只有全部成功才删除源工作目录。
      跨文件系统 `rename` 失败会明确报错（不偷偷复制一份，避免用户以为省了磁盘）。
      成功后若源 clone 记录在 `repo.root` 索引里，移除旧条目（失败只警告）。
+     目标已是 mirror 的合并路径不移动源 `.git`：复用同一套源安全预检与本地独占标签核对，
+     通过 `mirrorPlanUpdate` 对目标执行 fetch --prune + LFS，成功后再删源；失败则源保留。
+     成功后目标会写入 mirrors.db（`get`/`sync`/`scan` 同理），索引随操作自动维护。
   5. `--dry-run` 只做本地只读预检（不联网、不移动/删除、不写索引）；真执行前走
-     `confirmDestructive`，非交互要 `--yes`。部分成功/有未执行仓库 → 退出码 3。
+     `confirmDestructive`，非交互要 `--yes`，任何环境可用 `--yes`/`-y` 跳过确认。
+     部分成功/有未执行仓库 → 退出码 3。
      默认输出只在正常成功时给一行结论；跳过/冲突/失败才展开原因与本地内容，`-v` 才打印
      逐仓库完整表格（避免成功路径刷屏、出错时缺少排查信息）。
 - 测试：真实 git 使用本地 bare 上游 + `file://localhost` 远端（无需外网；`git-lfs` 可用时
   用本地 file 远端覆盖 LFS 抓取/转换，缺失则 Skip）；fake Runner 覆盖命令计划；断言
   dry-run 零写入、转换后对象 inode 不变、origin 指回上游、后续 `mirror sync` 能继续更新、
   脏/stash/未推送默认 skip 且日志可见、`--force` 丢弃后 refs 与上游一致、group 中 linked
-  worktree 被拒绝、已存在的 mirror 幂等跳过。
+  worktree 被拒绝、已存在的 mirror 合并更新后删源、mirrors.db 读写与 mirror scan 重建。
 
 ---
 
@@ -1587,6 +1597,7 @@ repo   merge --to DIR --from DIR... [--depth N] [--force] [--keep-backup] [--pru
 mirror get <url...> [--root DIR] [--protocol https|ssh] [--lfs auto|always|never]
 mirror sync [--root DIR] [-j/--jobs N] [--lfs auto|always|never]
 mirror convert <path...> [--root DIR] [--force] [--lfs auto|always|never]
+mirror scan [--dry-run]
 mirror list | root
 
 tool   list  [--stack S] [--kind K] [--profile P] [--tag T]... [--installed|--missing|--outdated] [--all]
@@ -2012,7 +2023,7 @@ userinfo 换成 `***`）。文件日志（`<state>/logs/<时间>-<工具>.log`�
 | ADR-0019 | **首次连接自动信任 SSH 主机公钥** | clone/pull 前先让 git 自己算出最终地址（`git ls-remote --get-url`，`insteadOf` 在此生效），确属 ssh 且 `~/.ssh/known_hosts` 里没有该 host:port 时用 `ssh-keyscan` 扫回公钥并**只追加**（TOFU）；用户没有自定义 ssh 命令时再注入 `StrictHostKeyChecking=accept-new` 兜底；`repo.trust_new_ssh_host_key: false` 可整体关闭；`--dry-run` 连探测都不做 | 起因：干净机器上第一次 `bs repo get` 内网 GitLab 卡死——ssh 在 `/dev/tty` 上等"是否信任该主机"，而 cmdx 把 stderr 收进了缓冲区，用户看不到问题也等不到结束，只能先手工 clone 一次。TOFU 就是 ssh 自己的默认语义（手工第一次回答 yes 完全同源），`accept-new` 只接受新主机、公钥变了仍报错；选择"追加 known_hosts"而不是"改写 ssh 调用方式"，是因为后者会连带覆盖用户配的 key/ProxyJump/wrapper |
 | ADR-0020 | **`repo cd` / `repo get --cd` 的目录切换** | 复用 ADR-0007 的同一个标签函数：包装函数拦截 `bs repo cd <repo>` 与 `bs repo get ... --cd`；`repo get --cd` 在 `BS_SHELL_HOOK` 置位时把表格写 stderr、stdout 只写"标记+目标路径"，没装包装函数时正常输出表格并在 stderr 说明 `--cd` 为什么没生效；`--cd` 默认关、只允许单个仓库、与 `--json` 互斥 | 用户实测反馈"执行了 `bs repo cd`，打印了路径却没换目录"——子进程改不了父 shell 的 cwd，这是唯一诚实的实现。新增状态/临时文件协议都会把"BS_SHELL_HOOK 只对被拦截的调用生效"这条边界弄脏；窄到"stdout 一行标记+路径"的协议既不需要 eval，也不怕路径里有空格 |
 | ADR-0021 | **工具选择的多套装并集** | `--profile` 可重复/逗号分隔；多个 profile 展开后取并集并按 id 去重（`extends` 造成的重叠只算一次）；其它过滤维度仍是在并集上筛选；交互式"按套装"改为多选并预勾默认套装；`bs init` 同样支持多个 `--profile`，结果保留旧的单值 `profile` 字段（只有一个套装时）并新增 `profiles` 列表 | 用户反馈"选择工具集时同一个工具能从不同套装/角度重复命中"；不改变单套装语义，命令行与界面都只需记住"多个套装是并集、同名字只处理一次"；`bs tool list/search` 也复用同一过滤逻辑，避免列表与安装看到不同结果 |
-| ADR-0022 | **bare mirror 与现有 clone 的转换** | 只提供 bare mirror（`git clone --mirror`，目录 `*.git`），不做"非 bare mirror"：工作 clone 与 mirror 各守 `repo.root` / `mirror.root`；`mirror.root` 默认 `/data/repos`，`bs init` 可选；`mirror convert` 默认**移动 `.git` 并删除源 clone**（同文件系统 `rename`，对象不复制/不重新下载），从源 `origin` 推导目标并重写 mirror origin 指回上游；脏工作区/stash/未推送提交默认只报告 skip，`--force` 才丢弃；linked worktree 永远拒绝；LFS 用 `git lfs fetch --all` 一并镜像且不 prune | 用户明确要 bare mirror、默认移动删除、默认报告本地状态除非 `--force`，并要利用已有 clone 避免重复下载。Git 对非 bare 仓库会拒绝更新已检出分支（实测 `refusing to fetch into branch ... checked out`），所以"非 bare mirror"不可靠；转换采用移动 `.git` 才能既保留全部对象又省磁盘。转换前先抓 LFS、快照 refs 并在失败时回滚，保证源可恢复；目标已存在 mirror 时幂等 skip。 |
+| ADR-0022 | **bare mirror 与现有 clone 的转换** | 只提供 bare mirror（`git clone --mirror`，目录 `*.git`），不做"非 bare mirror"：工作 clone 与 mirror 各守 `repo.root` / `mirror.root`；`mirror.root` 默认 `/data/repos`，`bs init` 可选；`mirror convert` 默认**移动 `.git` 并删除源 clone**（同文件系统 `rename`，对象不复制/不重新下载），从源 `origin` 推导目标并重写 mirror origin 指回上游；脏工作区/stash/未推送提交默认只报告 skip，`--force` 才丢弃；linked worktree 永远拒绝；LFS 用 `git lfs fetch --all` 一并镜像且不 prune；目标已存在 mirror 时先更新目标再删源（合并）；mirror 状态可用 `<mirror.root>/.bootstrap/mirrors.db` 缓存（`get`/`convert`/`sync` 自动维护，`mirror scan` 重建） | 用户明确要 bare mirror、默认移动删除、默认报告本地状态除非 `--force`，并要利用已有 clone 避免重复下载。Git 对非 bare 仓库会拒绝更新已检出分支（实测 `refusing to fetch into branch ... checked out`），所以"非 bare mirror"不可靠；转换采用移动 `.git` 才能既保留全部对象又省磁盘。转换前先抓 LFS、快照 refs 并在失败时回滚，保证源可恢复；目标已存在 mirror 应更新到最新而不是停着不动。 |
 
 ### 18.2 已闭环
 

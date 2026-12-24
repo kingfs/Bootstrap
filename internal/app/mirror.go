@@ -86,6 +86,10 @@ func (a *App) MirrorGet(ctx context.Context, inputs []string, opts MirrorOptions
 	if strings.TrimSpace(root) == "" {
 		root, _ = a.MirrorRoot()
 	}
+	root, err := a.resolveMirrorRoot(root)
+	if err != nil {
+		return nil, err
+	}
 	mopts := opts.toManager(root)
 
 	results := make([]MirrorGetResult, 0, len(inputs))
@@ -121,6 +125,13 @@ func (a *App) MirrorGet(ctx context.Context, inputs []string, opts MirrorOptions
 			return results, applyErr
 		}
 		results = append(results, res)
+		// 只要目标确实是一个 bare mirror 且不是干跑，就顺手记进 mirrors.db，
+		// 后续 `mirror list` 无需先跑 `mirror scan`。
+		if !a.DryRun && gitrepo.IsBareMirrorDir(plan.Path) {
+			if ierr := upsertMirrorIndex(ctx, mgr, root, plan.Path); ierr != nil {
+				return results, ierr
+			}
+		}
 	}
 	return results, applyErr
 }
@@ -135,6 +146,11 @@ func (a *App) MirrorSync(ctx context.Context, jobs int, opts MirrorOptions) ([]M
 	} else if root == a.Cfg.Mirror.Root {
 		_, source = a.MirrorRoot()
 	}
+	resolved, rerr := a.resolveMirrorRoot(root)
+	if rerr != nil {
+		return nil, rerr
+	}
+	root = resolved
 	mopts := opts.toManager(root)
 	var statuses []gitrepo.MirrorStatus
 	var syncErr error
@@ -146,27 +162,70 @@ func (a *App) MirrorSync(ctx context.Context, jobs int, opts MirrorOptions) ([]M
 	for _, st := range statuses {
 		out = append(out, MirrorStatusView{MirrorStatus: st, RootSource: source})
 	}
+	if !a.DryRun {
+		for _, st := range statuses {
+			if st.Path == "" {
+				continue
+			}
+			if ierr := upsertMirrorIndex(ctx, mgr, root, st.Path); ierr != nil {
+				return out, ierr
+			}
+		}
+	}
 	return out, nil
 }
 
-// MirrorList 列出 mirror.root 下已有的 mirror；不写索引、不联网。
+// MirrorList 从 mirrors.db 列出已有的 mirror；不扫描目录、不联网。
 func (a *App) MirrorList(ctx context.Context) ([]MirrorStatusView, string, error) {
 	root, source := a.MirrorRoot()
+	root, err := a.resolveMirrorRoot(root)
+	if err != nil {
+		return nil, root, err
+	}
 	if !fsx.IsDir(root) {
 		return nil, root, nil
+	}
+	idx, err := gitrepo.LoadMirrorIndex(ctx, root)
+	if err != nil {
+		return nil, root, err
+	}
+	out := make([]MirrorStatusView, 0, len(idx))
+	for _, st := range idx {
+		out = append(out, MirrorStatusView{MirrorStatus: st, RootSource: source})
+	}
+	return out, root, nil
+}
+
+// MirrorScan 扫描 mirror.root 下已有的 bare mirror 并重建 mirrors.db。
+func (a *App) MirrorScan(ctx context.Context) ([]MirrorStatusView, string, error) {
+	mgr := a.RepoManager()
+	root, source := a.MirrorRoot()
+	root, err := a.resolveMirrorRoot(root)
+	if err != nil {
+		return nil, root, err
 	}
 	paths, err := gitrepo.DiscoverMirrorsContext(ctx, root, gitrepo.ScanOptionsFrom(a.Cfg.Repo.Scan))
 	if err != nil {
 		return nil, root, err
 	}
-	mgr := a.RepoManager()
+	entries := make([]gitrepo.MirrorStatus, 0, len(paths))
 	out := make([]MirrorStatusView, 0, len(paths))
 	for _, p := range paths {
 		if err := ctx.Err(); err != nil {
 			return nil, root, err
 		}
 		st := mgr.InspectMirror(ctx, p)
+		entries = append(entries, st)
 		out = append(out, MirrorStatusView{MirrorStatus: st, RootSource: source})
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, root, err
+	}
+	if a.DryRun {
+		return out, root, nil
+	}
+	if err := gitrepo.SaveMirrorIndex(ctx, root, entries); err != nil {
+		return nil, root, err
 	}
 	return out, root, nil
 }
@@ -241,7 +300,47 @@ func (a *App) MirrorConvertApply(ctx context.Context, report gitrepo.MirrorConve
 	report.DryRun = false
 	report.Entries = results
 	a.removeConvertedFromRepoIndex(ctx, &report)
+	a.upsertConvertedMirrors(ctx, &report)
 	return report, err
+}
+
+// upsertConvertedMirrors 把转换/合并后确实存在的 mirror 目标写入 mirrors.db。
+// 索引失败只记警告，不回滚已完成的文件操作。
+func (a *App) upsertConvertedMirrors(ctx context.Context, report *gitrepo.MirrorConvertReport) {
+	mgr := a.RepoManager()
+	for _, e := range report.Entries {
+		target := e.Plan.Target
+		if target == "" || !gitrepo.IsBareMirrorDir(target) {
+			continue
+		}
+		if err := upsertMirrorIndex(ctx, mgr, report.MirrorRoot, target); err != nil {
+			report.IndexWarnings = append(report.IndexWarnings, fmt.Sprintf("更新 mirror 索引失败：%v", err))
+		}
+	}
+}
+
+// upsertMirrorIndex 把一个本地 bare mirror 并进 mirrors.db（索引不存在时创建）。
+func upsertMirrorIndex(ctx context.Context, mgr *gitrepo.Manager, root, path string) error {
+	idx, err := gitrepo.LoadMirrorIndex(ctx, root)
+	if err != nil && !errors.Is(err, gitrepo.ErrNoMirrorIndex) {
+		return fmt.Errorf("load mirror index: %w", err)
+	}
+	st := mgr.InspectMirror(ctx, path)
+	entry := gitrepo.MirrorStatus{Path: path, Origin: st.Origin, DefaultBranch: st.DefaultBranch, Refs: st.Refs}
+	for i := range idx {
+		if idx[i].Path == path {
+			idx[i] = entry
+			return saveMirrorIndex(ctx, root, idx)
+		}
+	}
+	return saveMirrorIndex(ctx, root, append(idx, entry))
+}
+
+func saveMirrorIndex(ctx context.Context, root string, entries []gitrepo.MirrorStatus) error {
+	if err := gitrepo.SaveMirrorIndex(ctx, root, entries); err != nil {
+		return fmt.Errorf("save mirror index: %w", err)
+	}
+	return nil
 }
 
 // removeConvertedFromRepoIndex 把已转换/删除的源 clone 从 repo.root 的索引里移除。

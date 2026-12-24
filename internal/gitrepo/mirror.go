@@ -419,6 +419,10 @@ func isBareMirrorDir(path string) bool {
 		(fsx.IsDir(filepath.Join(path, "refs")) || fsx.IsFile(filepath.Join(path, "packed-refs")))
 }
 
+// IsBareMirrorDir 是 isBareMirrorDir 的只读导出版：app 层在写索引前用它确认
+// 目标确实是 bare mirror，避免把普通目录当成 mirror 记进 mirrors.db。
+func IsBareMirrorDir(path string) bool { return isBareMirrorDir(path) }
+
 // DiscoverMirrorsContext 在 mirror.root 下按站点层数发现 bare mirror。
 //
 // 与 `DiscoverContext`（普通检出）使用同一套 scan.depth / subgroup_hosts 规则：

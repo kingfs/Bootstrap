@@ -210,15 +210,20 @@ https://github.com/kingfs/Bootstrap/tree/dev/internal/foo
 
 | 命令 | 说明 |
 | --- | --- |
-| `bs mirror get <repo>... [--root DIR] [--protocol https\|ssh] [--lfs auto\|always\|never]` | 目标不存在 → `git clone --mirror`；已是 bare mirror → `fetch --prune` 并更新 LFS；目标存在但不是 bare mirror（如普通 clone）→ 跳过并提示用 `convert`，绝不覆盖 |
-| `bs mirror sync [-j N] [--root DIR] [--lfs ...]` | 按站点层数扫描 `mirror.root`，并发 `fetch --prune origin +refs/*:refs/*`；只同步 origin 在 `repo.hosts` 白名单里的 mirror，单仓库失败不中断整体 |
-| `bs mirror convert <path>... [--force] [--dry-run] [--root DIR]` | 把已有普通 clone（单个仓库或 group 目录）原地转换成 bare mirror，默认**移动 `.git` 并删除源 clone**，不重新下载已有对象；转换后 origin 指回上游，后续可 `mirror sync` |
-| `bs mirror list [--json]` | 列出 mirror 的路径、origin、默认分支与 ref 数（不联网、不写索引） |
+| `bs mirror get <repo>... [--root DIR] [--protocol https\|ssh] [--lfs auto\|always\|never]` | 目标不存在 → `git clone --mirror`；已是 bare mirror → `fetch --prune` 并更新 LFS；目标存在但不是 bare mirror（如普通 clone）→ 跳过并提示用 `convert`，绝不覆盖；成功后写入 `mirrors.db` |
+| `bs mirror sync [-j N] [--root DIR] [--lfs ...]` | 按站点层数扫描 `mirror.root`，并发 `fetch --prune origin +refs/*:refs/*`；只同步 origin 在 `repo.hosts` 白名单里的 mirror，单仓库失败不中断整体；同步后刷新 `mirrors.db` |
+| `bs mirror convert <path>... [--force] [--dry-run] [--root DIR]` | 把已有普通 clone（单个仓库或 group 目录）原地转换成 bare mirror，默认**移动 `.git` 并删除源 clone**，不重新下载已有对象；目标已是 bare mirror 时改为先更新目标再删源；转换后 origin 指回上游，后续可 `mirror sync`；成功后会写 `mirrors.db` 并从 `repos.db` 移除旧条目 |
+| `bs mirror scan [--dry-run]` | 按站点层数扫描 `mirror.root` 下的 bare mirror，重建 `<mirror.root>/.bootstrap/mirrors.db`（与 `repo scan` 对称） |
+| `bs mirror list [--json]` | 从 `mirrors.db` 列出 mirror 的路径、origin、默认分支与 ref 数（不联网、不扫描目录；索引缺失时提示先 `mirror scan`） |
 | `bs mirror root` | 打印 mirror 根目录及其来源 |
 
 `mirror.lfs`：`auto`（默认，有 `git-lfs` 时抓全部 LFS）| `always`（没装 `git-lfs` 直接失败）|
 `never`（只镜像 Git 对象）。`auto` 下仓库确实引用 LFS 却没装 `git-lfs` 时会报失败，不会假装完整；
 LFS 对象存放在 `<mirror>/lfs/objects/`，同步用 `git lfs fetch --all origin`（不做 prune）。
+
+mirror 索引与 `repos.db` 对称，放在 `<mirror.root>/.bootstrap/mirrors.db`：
+`mirror get`/`convert`/`sync` 会自动更新条目，`mirror scan` 负责全量重建，
+`mirror list` 只读索引、不扫描目录。索引缺失时 `mirror list` 会提示先执行 `bs mirror scan`。
 
 `bs mirror convert` 的安全约定：
 
@@ -229,14 +234,15 @@ LFS 对象存放在 `<mirror>/lfs/objects/`，同步用 `git lfs fetch --all ori
   未推送提交按本地分支/当前 HEAD 对比 origin 远端分支统计；上游标签即使指向不在远端分支历史里的
   提交也不算未推送。本地新建或改动的标签会在执行转换时与上游核对，不一致时同样拒绝（`--force` 才丢弃）。
 - 正常转换成功只打印一行结论；被跳过/冲突/失败的仓库才列出原因与本地内容，`-v` 可看逐仓库完整表格。
-- 目标已存在且是 bare mirror → 幂等跳过；目标是其它目录/文件 → 冲突，不覆盖。
+- 目标已存在且是 bare mirror → **先更新该 mirror，再删除源 clone**（最终只保留目标 mirror）；
+  目标 mirror 的 origin 必须与源指向同一个仓库，否则按冲突拒绝；目标是其它目录/文件 → 冲突，不覆盖。
 - linked worktree 永远拒绝（先 `git worktree remove`）；源与 `mirror.root` 必须在同一文件系统
   （直接 `rename` 源 `.git`，跨盘不会偷偷复制或重新下载）。转换成功后删除源工作目录；
   源 clone 若登记在 `repo.root` 的索引里，会顺手移除旧条目（索引写失败只警告）。
 - 浅克隆源会在转换时 `fetch --unshallow` 补全历史；partial clone（`--filter`）缺对象，会直接
   拒绝并提示先补全或重新 clone。
 - `--dry-run` 只做本地只读检查：**不联网**、不移动/删除、不写索引；真正执行前会要求确认，
-  非交互环境需要 `--yes`。有跳过/冲突/失败时退出码为 3。
+  非交互环境需要 `--yes`；任何环境加 `--yes`/`-y` 可直接跳过确认。有跳过/冲突/失败时退出码为 3。
 
 ### 代理（`bs proxy` 与 shell 函数）
 

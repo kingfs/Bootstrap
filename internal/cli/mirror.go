@@ -29,7 +29,7 @@ bs init 修改）。
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	cmd.AddCommand(rt.mirrorGetCmd(), rt.mirrorSyncCmd(), rt.mirrorListCmd(), rt.mirrorConvertCmd(), rt.mirrorRootCmd())
+	cmd.AddCommand(rt.mirrorGetCmd(), rt.mirrorSyncCmd(), rt.mirrorListCmd(), rt.mirrorScanCmd(), rt.mirrorConvertCmd(), rt.mirrorRootCmd())
 	return cmd
 }
 
@@ -138,11 +138,14 @@ func (rt *Runtime) mirrorSyncCmd() *cobra.Command {
 func (rt *Runtime) mirrorListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "列出 mirror.root 下的 bare mirror（不联网、不写索引）",
+		Short: "从 mirrors.db 列出 bare mirror（不联网、不扫描目录）",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			views, root, err := rt.app().MirrorList(cmd.Context())
 			if err != nil {
+				if errors.Is(err, gitrepo.ErrNoMirrorIndex) {
+					return preconditionErrf("%v", err)
+				}
 				return failf("%v", err)
 			}
 			if rt.Opts.JSON {
@@ -158,6 +161,32 @@ func (rt *Runtime) mirrorListCmd() *cobra.Command {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%d\n", v.Path, orDash(v.Origin), orDash(v.DefaultBranch), v.Refs)
 			}
 			return w.Flush()
+		},
+	}
+}
+
+func (rt *Runtime) mirrorScanCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "scan",
+		Short: "按站点层数扫描 bare mirror，重建 SQLite 索引（mirrors.db）",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			views, root, err := rt.app().MirrorScan(cmd.Context())
+			if err != nil {
+				if errors.Is(err, gitrepo.ErrNoRoot) {
+					return preconditionErrf("%v（先运行 `bs mirror get <owner/repo>` 或 `bs mirror convert <path>`）", err)
+				}
+				return failf("%v", err)
+			}
+			if rt.Opts.JSON {
+				return rt.emit(map[string]any{"root": root, "count": len(views), "dry_run": rt.Opts.DryRun})
+			}
+			if rt.Opts.DryRun {
+				fmt.Fprintf(rt.out(), "dry-run：发现 %d 个 mirror，未写入索引\n", len(views))
+			} else {
+				fmt.Fprintf(rt.out(), "已扫描 %d 个 mirror，索引已更新\n", len(views))
+			}
+			return nil
 		},
 	}
 }
@@ -198,12 +227,13 @@ func (rt *Runtime) mirrorConvertCmd() *cobra.Command {
   3. 把源仓库的 .git 直接移动到 mirror 目标（同文件系统时零复制；不重新下载对象），
      改成 bare + mirror refspec，origin 指回上游，然后 fetch --prune 做少量增量更新；
      一并抓取全部 LFS 对象（mirror.lfs）；
-  4. 成功后删除源工作目录（默认，不保留两份）；目标已存在为 mirror 时幂等跳过。
+  4. 成功后删除源工作目录（默认，不保留两份）；目标已存在为 bare mirror 时先更新
+     该 mirror（fetch --prune + LFS）再删源，最终只保留目标 mirror。
   linked worktree 永远不转换（移动 .git 会让其它 worktree 失效），需先 git worktree remove。
   源与 mirror.root 必须在同一文件系统（跨盘移动会失败，不会偷偷复制一份）。
 
 --dry-run 只做本地只读检查：不联网、不移动、不删除、不写索引。
-真正执行前会要求确认（非交互环境必须加 --yes）。
+真正执行前会要求确认（非交互环境必须加 --yes；任何环境加 --yes/-y 可直接跳过确认执行）。
 正常成功只打印一行结论；被跳过/冲突/失败时才展开原因与本地内容，-v 可看完整表格。`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
