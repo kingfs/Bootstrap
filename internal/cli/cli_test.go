@@ -271,6 +271,26 @@ func TestProxyUseOutputStaysOneLine(t *testing.T) {
 	}
 }
 
+// TestProxyEnvAcceptsLegacyApplyFlag：升级二进制后，当前终端里可能还加载着旧版
+// shell 包装函数（`eval "$(bs proxy use ...)"` 之后会调用 `bs proxy env --apply`）。
+// 新二进制必须接受这个隐藏参数，否则用户会看到 "unknown flag: --apply"。
+func TestProxyEnvAcceptsLegacyApplyFlag(t *testing.T) {
+	rt, _, _, root := sandbox(t)
+	writeConfig(t, root, proxyConfig)
+
+	code, out, errOut := run(t, rt, "proxy", "env", "--apply", "--shell", "bash")
+	if code != ExitOK {
+		t.Fatalf("legacy --apply should still work: exit = %d, stderr = %s", code, errOut)
+	}
+	if !strings.Contains(out, "export HTTPS_PROXY='http://127.0.0.1:7890'") {
+		t.Errorf("legacy --apply output = %q", out)
+	}
+	code, out, _ = run(t, rt, "proxy", "env", "--apply", "--off", "--shell", "bash")
+	if code != ExitOK || !strings.HasPrefix(out, "unset ") {
+		t.Errorf("legacy --apply --off = exit %d, out %q", code, out)
+	}
+}
+
 // TestProxyStatusHidesShellEnvUnlessVerbose：shell 里已有的代理变量默认不打印
 // （通常与上面的 profile 完全重复，看着像噪音），-v 才展开；--json 不受影响。
 func TestProxyStatusHidesShellEnvUnlessVerbose(t *testing.T) {

@@ -179,6 +179,7 @@ func (rt *Runtime) proxyEnvCmd() *cobra.Command {
 	var (
 		shell   string
 		profile string
+		apply   bool // 旧版 rc 里的 shell 函数仍会传 --apply，保留兼容别名
 		off     bool
 	)
 	cmd := &cobra.Command{
@@ -226,6 +227,11 @@ func (rt *Runtime) proxyEnvCmd() *cobra.Command {
 	cmd.Flags().StringVar(&shell, "shell", "", "目标 shell：bash|zsh|fish|pwsh|cmd|dotenv|json")
 	cmd.Flags().StringVar(&profile, "profile", "", "指定 profile（默认取 proxy.default_profile）")
 	cmd.Flags().BoolVar(&off, "off", false, "输出清除代理变量的语句")
+	// 兼容升级二进制但尚未 source rc 的终端：旧版 bs shell init 生成的包装函数
+	// 会在 `bs proxy use` 之后追加 `eval "$(command bs proxy env --apply)"`。
+	// 新版语义里 apply 就是默认行为，这里接受并忽略它，避免旧函数报 unknown flag。
+	cmd.Flags().BoolVar(&apply, "apply", false, "兼容旧版 shell 片段（已弃用，无额外作用）")
+	_ = cmd.Flags().MarkHidden("apply")
 	return cmd
 }
 
