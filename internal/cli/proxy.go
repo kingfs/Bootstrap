@@ -15,39 +15,9 @@ import (
 
 // inShellHook 报告这次调用是不是来自 rc 里的包装函数（tools/snippets/*/10-proxy.*）。
 //
-// 是的话，这次调用的 stdout 会被 shell 函数消费：`proxy on/off/use` 紧接着会
-// `eval "$(bs proxy env --apply)"`，代理在当前 shell 真的生效，不需要再教用户怎么做；
-// `repo get --cd` 则把 stdout 当成"要 cd 到哪"。不是的话必须提示一句，否则用户会以为
-// 改了 state / 加了 --cd 就等于当前 shell 生效。
+// 目前只有 `repo cd` / `repo get --cd` 这类需要 shell 消费 stdout 的命令会置位它：
+// 是的话 stdout 可能只保留给 shell 解析（例如切目录标记），提示语要走 stderr 或省略。
 func inShellHook() bool { return os.Getenv(shellsnip.HookEnv) == "1" }
-
-// hintShellHook 只在"没人会 eval 我们的输出"时，提醒一次怎么让当前 shell 生效。
-//
-// 走 stderr：stdout 保持单行可被脚本消费（`bs proxy use x` 的结果仍然一眼能读）。
-func (rt *Runtime) hintShellHook() {
-	if rt.Opts.DryRun || inShellHook() {
-		return
-	}
-	fmt.Fprintln(rt.errOut(), shellHookHint(rt.detectedShell()))
-}
-
-// CmdProxyApplyLine 是 cmd.exe 里"把 bs 渲染的 set 语句执行进当前窗口"的那一行。
-//
-// cmd 没有 eval（也不能像 PowerShell 那样装函数钩子），但 `for /f` 可以逐行读命令
-// 输出、`@%i` 在当前 cmd 进程里执行那一行——所以父窗口的环境变量是真被改掉的。
-// 批处理文件里要把 %i 写成 %%i。
-const CmdProxyApplyLine = `for /f "delims=" %i in ('bs proxy env --apply --shell cmd') do @%i`
-
-// shellHookHint 返回"当前 shell 里怎么让代理立即生效"的提示（写 stderr）。
-//
-// 抽成纯函数是为了能单测：真实运行时要靠父进程名判定当前 shell，而单测进程的
-// 父进程（go test）并不是 shell。
-func shellHookHint(shell string) string {
-	if isCmdShell(shell) {
-		return "当前 shell 是 cmd.exe，没有 rc 文件装不了包装函数。让本窗口立即生效：\n  " + CmdProxyApplyLine
-	}
-	return "提示：当前 shell 未装包装函数，代理只在 bs 自己的网络操作里生效；`bs shell install` 一次即可自动注入。"
-}
 
 // isCmdShell 报告 shell 名是不是 cmd.exe（含 cmd/batch/bat 这些别名）。
 func isCmdShell(shell string) bool {
@@ -58,30 +28,31 @@ func isCmdShell(shell string) bool {
 func (rt *Runtime) proxyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "proxy",
-		Short: "管理代理 profile（并让它在当前 shell 生效）",
+		Short: "管理代理 profile（默认选择与当前 shell 会话分开）",
 		Long: `代理 profile 定义在配置文件的 proxy.profiles 下。
 
-激活后：
-  * bs 自己发起的网络操作（如 bs repo get）自动带上代理；
-  * 装了 shell 受管块的终端里，HTTP(S)_PROXY 立即生效。
+两层语义：
+  * bs proxy use <profile>：设置“默认 profile”（持久化到配置），
+    以后 startproxy 不带参数时用它；它不直接修改当前 shell；
+  * shell 函数 startproxy / stopproxy：只把默认（或指定）profile 应用到当前终端，
+    或者清除当前终端的代理变量。
 
-子进程改不了父 shell 的环境变量，所以"当前 shell 立即生效"靠 ` + "`bs shell install`" + `
-写进 rc 的同名包装函数：它拦截 on/off/use，执行完真二进制后再
-` + "`eval \"$(bs proxy env --apply)\"`" + `。同一份片段里还有 ` + "`startproxy [profile]`" + `
-与 ` + "`stopproxy`" + ` 两个函数，习惯手敲函数的人可以直接用。
+子进程改不了父 shell 的环境变量，所以“当前 shell 生效”只由 shell 函数完成。
+` + "`bs shell install`" + ` 会把这套函数写进 rc；新开的 shell 默认不注入代理，
+除非显式执行 startproxy（或打开 shell.auto_proxy）。
 
-不想碰 rc 的替代方案：` + "`bs proxy exec -- <cmd>`" + `（只给一条命令加代理）、
-` + "`bs shell [--profile P]`" + `（开一个已装配环境的子 shell）、
-` + "`eval \"$(bs proxy env --apply)\"`" + `（手动注入当前 shell）。`,
+bs 自己发起的网络操作（repo get、下载、安装等）只继承当前进程环境变量，
+不会偷偷读取配置里的默认 profile：stopproxy 之后它们也回到直连。
+
+不想碰当前 shell 的替代方案：` + "`bs proxy exec [--profile P] -- <cmd>`" + `（只给一条命令）、
+` + "`eval \"$(bs proxy env [--profile P])\"`" + `（手动输出/应用环境变量）。`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	cmd.AddCommand(
 		rt.proxyListCmd(),
 		rt.proxyStatusCmd(),
-		rt.proxyUseCmd("use"),
-		rt.proxyUseCmd("on"),
-		rt.proxyOffCmd(),
+		rt.proxyUseCmd(),
 		rt.proxyEnvCmd(),
 		rt.proxyExecCmd(),
 		rt.proxyTestCmd(),
@@ -138,12 +109,8 @@ func (rt *Runtime) proxyStatusCmd() *cobra.Command {
 			}
 			switch summary.Source {
 			case "none":
-				if summary.Mode == "off" {
-					fmt.Fprintln(rt.out(), "代理已被显式关闭（bs proxy off）")
-					fmt.Fprintln(rt.out(), "提示：`bs proxy use <profile>` 可重新启用。")
-				} else {
-					fmt.Fprintln(rt.out(), "未启用代理")
-				}
+				fmt.Fprintln(rt.out(), "未启用代理（没有默认 profile，环境变量里也没有代理）")
+				fmt.Fprintln(rt.out(), "提示：`bs proxy use <profile>` 设置默认，`startproxy` 应用到当前终端。")
 			default:
 				name := summary.Active
 				if name == "" {
@@ -180,60 +147,29 @@ func (rt *Runtime) proxyStatusCmd() *cobra.Command {
 	}
 }
 
-func (rt *Runtime) proxyUseCmd(use string) *cobra.Command {
+func (rt *Runtime) proxyUseCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   use + " [profile]",
-		Short: "激活一个代理 profile（省略名字则用 proxy.default_profile）",
-		Long: `激活一个代理 profile（省略名字时用配置里的 proxy.default_profile）。
+		Use:   "use <profile>",
+		Short: "设置默认代理 profile（持久化）",
+		Long: `把配置里的 proxy.default_profile 设为指定 profile。
 
-它只写 bs 自己的 state，**不碰你的 rc**。让"当前 shell 立即生效"的是 rc 里由
-` + "`bs shell install`" + ` 装下的同名包装函数：它拦截 on/off/use，执行完真二进制后再
-` + "`eval \"$(bs proxy env --apply)\"`" + `。
+它只改“默认选择”：以后 startproxy 不带参数时用它，bs proxy env / status 也以它为准。
+它**不修改当前 shell 的环境变量**；当前终端要立刻生效，运行：
 
-没装包装函数时（可用 ` + "`bs shell status`" + ` 查），本次只改 bs 的状态，当前 shell 不变；
-可以改用：
-  eval "$(bs proxy env --apply)"   # 手动注入当前 shell
-  bs proxy exec -- <命令...>        # 只给这一条命令加代理
-  bs shell [--profile P]           # 开一个已装配环境的子 shell`,
-		Args: cobra.MaximumNArgs(1),
+  startproxy            # 应用默认 profile 到当前 shell
+  startproxy <profile>  # 只在当前 shell 临时使用另一个 profile（不改默认）
+
+查看可用 profile：bs proxy list。`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := ""
-			if len(args) == 1 {
-				name = args[0]
-			}
-			res, err := rt.app().ProxyUse(cmd.Context(), name)
+			res, err := rt.app().ProxyUse(cmd.Context(), args[0])
 			if err != nil {
 				return preconditionErr(err)
 			}
 			if rt.Opts.JSON {
 				return rt.emit(map[string]any{"active": res.Name, "source": res.Source})
 			}
-			fmt.Fprintf(rt.out(), "代理 profile 已激活：%s\n", res.Name)
-			rt.hintShellHook()
-			return nil
-		},
-	}
-}
-
-func (rt *Runtime) proxyOffCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "off",
-		Short: "停用当前代理 profile",
-		Long: `停用当前代理 profile：清空 state 里的活跃项，此后不再回退到环境变量，
-直到重新 ` + "`bs proxy use <name>`" + `。
-
-它只写 bs 自己的 state，**不碰你的 rc**；让当前 shell 立即 unset 的仍是 rc 里的
-同名包装函数（见 ` + "`bs proxy use --help`" + `）。`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := rt.app().ProxyOff(cmd.Context()); err != nil {
-				return failf("%v", err)
-			}
-			if rt.Opts.JSON {
-				return rt.emit(map[string]any{"active": ""})
-			}
-			fmt.Fprintln(rt.out(), "代理已停用")
-			rt.hintShellHook()
+			fmt.Fprintf(rt.out(), "默认代理 profile 已设为：%s（当前终端生效请运行 startproxy）\n", res.Name)
 			return nil
 		},
 	}
@@ -243,7 +179,6 @@ func (rt *Runtime) proxyEnvCmd() *cobra.Command {
 	var (
 		shell   string
 		profile string
-		apply   bool
 		off     bool
 	)
 	cmd := &cobra.Command{
@@ -251,9 +186,12 @@ func (rt *Runtime) proxyEnvCmd() *cobra.Command {
 		Short: "输出设置/清除代理环境变量的 shell 语句（供 eval 使用）",
 		Long: `把代理环境变量渲染成 shell 语句输出到 stdout，例如：
 
-  eval "$(bs proxy env --apply)"     # 按当前活跃 profile 设置（无则清除）
+  eval "$(bs proxy env)"             # 应用默认 profile
   bs proxy env --profile corp        # 只看某个 profile 的语句
-  bs proxy env --off                 # 清除代理变量`,
+  bs proxy env --off                 # 清除代理变量
+
+这是底层渲染命令（shell 函数 startproxy/stopproxy 也调用它）；
+它不读写任何状态，也不直接修改当前 shell。`,
 		Args:         cobra.NoArgs,
 		Annotations:  map[string]string{AnnotationTolerateConfigErrors: "true"},
 		SilenceUsage: true,
@@ -266,14 +204,12 @@ func (rt *Runtime) proxyEnvCmd() *cobra.Command {
 			if _, err := proxyenv.NormalizeShell(sh); err != nil {
 				return usageErr(err)
 			}
-			// --off 是"无条件清空"：不能走 RenderProxyEnv 的 apply=false 分支——
-			// 配置里有 default_profile 时那条路会把 profile 再渲染一遍（关不掉）。
 			var text string
 			var err error
 			if off {
 				text, err = rt.app().RenderProxyOff(sh)
 			} else {
-				text, err = rt.app().RenderProxyEnv(profile, apply, sh)
+				text, err = rt.app().RenderProxyEnv(profile, sh)
 			}
 			if err != nil {
 				return failf("%v", err)
@@ -288,8 +224,7 @@ func (rt *Runtime) proxyEnvCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&shell, "shell", "", "目标 shell：bash|zsh|fish|pwsh|cmd|dotenv|json")
-	cmd.Flags().StringVar(&profile, "profile", "", "指定 profile（默认取当前活跃项）")
-	cmd.Flags().BoolVar(&apply, "apply", false, "按当前活跃 profile 应用（无活跃项时输出清除语句）")
+	cmd.Flags().StringVar(&profile, "profile", "", "指定 profile（默认取 proxy.default_profile）")
 	cmd.Flags().BoolVar(&off, "off", false, "输出清除代理变量的语句")
 	return cmd
 }
@@ -311,7 +246,7 @@ func (rt *Runtime) proxyExecCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&profile, "profile", "", "使用指定 profile（默认取当前活跃项）")
+	cmd.Flags().StringVar(&profile, "profile", "", "使用指定 profile（默认取 proxy.default_profile；都没有则继承环境变量）")
 	cmd.Flags().SetInterspersed(false)
 	return cmd
 }
@@ -323,7 +258,7 @@ func (rt *Runtime) proxyTestCmd() *cobra.Command {
 		Long: `分别测试直连与走代理的连通性（各发一个 HEAD 请求）。
 
 "直连"这一列**不走任何代理**：shell 里的 HTTP(S)_PROXY 对它无效，所以它回答的是
-"这条线路本身通不通"。"代理(...)"那一列才走当前活跃 profile（括号里是来源名，
+"这条线路本身通不通"。"代理(...)"那一列走默认 profile（括号里是来源名，
 env 表示沿用环境变量），末尾用"（经 <地址>）"标出实际打到的上游。
 
 两列对照才有意义：只有直连失败 → 线路/证书问题；只有代理失败 → 代理本身不可用。

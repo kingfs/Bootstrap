@@ -41,7 +41,6 @@
 | `BS_REPO_CLONE_PROTOCOL` | `repo.clone.protocol` | |
 | `BS_REPO_PULL_STRATEGY` | `repo.pull.strategy` | |
 | `BS_PROXY_PROFILE` / `BS_PROXY_DEFAULT_PROFILE` | `proxy.default_profile` | 两个名字等价 |
-| `BS_PROXY_AUTO_APPLY` | `proxy.auto_apply` | |
 | `BS_TOOL_PROFILE` | `tool.default_profile` | |
 | `BS_MANIFEST_BUILTIN` | `tool.manifest.builtin` | |
 | `BS_SHELL_SNIPPETS_DIR` | `shell.snippets_dir` | |
@@ -155,9 +154,7 @@ bare mirror（`bs mirror`）的配置。`mirror.root` 默认 `/data/repos`；新
 
 | 字段 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `default_profile` | 字符串 | 空（不使用代理） | 未显式 `use` 时采用的 profile；必须存在于 `profiles` |
-| `auto_apply` | 布尔 | `true` | `bs` 自己发起的网络操作是否自动带代理 |
-| `override_existing` | 布尔 | `false` | 是否覆盖父进程已有的 `*_PROXY`。`false`（默认）表示**尊重当前 shell 的设置**：同一组变量（http/https/all/no，大小写算一组）用 shell 里那份值，profile 里其余的照常注入。注意"尊重"不等于"这一组就不注入了"——那样 bs 自己的 HTTP 请求（`httpx` 把注入的 env 当权威）会变成直连，而子进程仍走 shell 的代理，同一台机器两种行为 |
+| `default_profile` | 字符串 | 空（不设置默认） | 默认选中的 profile；`bs proxy use <名字>` 修改它，`startproxy` 不带参数时用它；`bs` 自己发起的网络操作不读它（只继承当前 shell 环境变量）；必须存在于 `profiles` |
 | `profiles.<名字>.http_proxy` | URL | — | 支持 `http`/`https`/`socks5(h)`/`socks4` |
 | `profiles.<名字>.https_proxy` | URL | — | 通常与 `http_proxy` 相同 |
 | `profiles.<名字>.all_proxy` | URL | — | 可选 |
@@ -165,9 +162,10 @@ bare mirror（`bs mirror`）的配置。`mirror.root` 默认 `/data/repos`；新
 
 profile 至少要有一个非空代理地址，否则配置校验失败。
 
-代理的"当前状态"由 `bs proxy on/use/off` 记在 **state 文件**（不是配置文件）：
-`mode: auto|on|off` + `active: <名字>`。子进程改不了父 shell 的环境变量，所以
-"当前 shell 立即生效"靠 `tools/snippets/*/10-proxy.*` 里的同名 shell 函数包装实现（ADR-0007）。
+代理只有两层：**默认 profile** 存在配置的 `proxy.default_profile`（`bs proxy use` 修改），
+**当前 shell 的环境变量**由 `startproxy` / `stopproxy` 显式设置或清除。它们不共用 state，
+`bs` 自己的网络操作也只继承当前进程环境变量，因此 `stopproxy` 之后 bs 也不会继续走代理。
+子进程改不了父 shell 的环境变量，所以壳层函数由 `tools/snippets/*/10-proxy.*` 提供（ADR-0007）。
 
 ### `tool`
 
@@ -196,12 +194,12 @@ profile 至少要有一个非空代理地址，否则配置校验失败。
 | `snippets_dir` | 路径 | `<config>/shell` | 用户片段目录，按 `posix/`、`fish/`、`pwsh/` 分；同名**整体覆盖**内置片段 |
 | `rc_files.<shell>` | 路径 | 自动探测 | 指定某个 shell 的 rc 文件（如 `zsh: ~/.zshrc`），优先于自动探测 |
 | `auto_path` | 布尔 | `true` | 关掉则 `bs shell init` 不渲染 `20-path.*` 片段（自己管 PATH 的场景） |
-| `auto_proxy` | 布尔 | `false` | 打开则每个新 shell 自动应用 bs 当前活跃的 proxy profile |
+| `auto_proxy` | 布尔 | `false` | 打开则每个新 shell 启动时自动应用默认 proxy profile（没有默认则跳过） |
 | `completion` | 布尔 | `false` | 打开则 `bs shell init` 在末尾追加"加载 bs 补全"片段；正规入口是 `bs completion install [shell]` |
 
 `auto_path` / `auto_proxy` / `completion` 只影响 `bs shell init` 渲染的内容，**不写进 rc 文件**——受管块
 永远只有 `eval "$(bs shell init <shell>)"` 一行，所以改完配置立刻生效（重开 shell 或重新 `eval` 一次）。
-`auto_proxy` 默认关是刻意的：它会让 `bs proxy off` 之后把新 shell 里**已有的**代理变量也清掉。
+`auto_proxy` 默认关是刻意的：它会让每个新 shell 都按默认 profile 导出代理变量，而不是只在显式运行 `startproxy` 时生效。
 `completion` 默认关同理：不在用户没要求时给每个新 shell 加一次 bs 调用。
 
 `completion` 打开的片段按**具体 shell** 生成（bash 与 zsh 同属 posix 家族，补全脚本却不同）：
@@ -296,8 +294,6 @@ mirror:
 
 proxy:
   default_profile: local
-  auto_apply: true
-  override_existing: false
   profiles:
     local:
       http_proxy: http://127.0.0.1:7890
@@ -380,9 +376,11 @@ bs config edit                  # 用 $EDITOR 打开（退出后立刻校验；�
 并只在 stderr 打印一条警告——这几个命令每次开 shell 都会执行，必须保证不阻断登录。
 其它命令则会直接报错并给出退出码 1（配置问题不静默）。
 
-**为什么 `bs proxy off` 之后状态还是"已关闭"而不是"未设置"？**
-因为"关闭"是一个明确的选择，需要被记住；否则下次读取又会回退到 `default_profile`
-或环境变量。要恢复自动行为就 `bs proxy use <名字>`。
+**`bs proxy use` 和 `startproxy` 有什么区别？**
+`bs proxy use <profile>` 只改配置里的默认 profile（持久化，以后 `startproxy` 不带参数时用它），
+不修改当前 shell；`startproxy [profile]` 只把代理变量应用到当前 shell（带 profile 时只对本次 shell 生效，
+不改默认）；`stopproxy` 只清除当前 shell 的代理变量。`bs` 自己发起的网络操作继承当前 shell 环境变量，
+没有隐藏的“默认代理开关”。
 
 **`tool.versions` 与 `tool.managers` 是什么关系？**
 `managers` 决定"谁来装"，`versions` 决定"装哪个版本"。清单里写

@@ -598,8 +598,9 @@ func TestInitWizardRepoRootAndProxy(t *testing.T) {
 	if loaded.Config.Proxy.DefaultProfile != "default" {
 		t.Errorf("proxy.default_profile 没写进配置：%q", loaded.Config.Proxy.DefaultProfile)
 	}
-	if name, _, _ := a.ProxyService().ActiveName(); name != "default" {
-		t.Errorf("代理应当已启用：%q", name)
+	svcRes, err := a.ProxyService().Active()
+	if err != nil || svcRes.Name != "default" {
+		t.Errorf("代理默认 profile 应当已生效：%+v, err=%v", svcRes, err)
 	}
 }
 

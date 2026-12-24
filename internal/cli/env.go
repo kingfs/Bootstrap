@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -104,9 +105,12 @@ func (rt *Runtime) envExportCmd() *cobra.Command {
 			if err != nil {
 				return failf("%v", err)
 			}
-			proxyText, err := rt.app().RenderProxyEnv("", true, sh)
-			if err != nil {
-				return failf("%v", err)
+			proxyText := ""
+			if strings.TrimSpace(rt.app().Cfg.Proxy.DefaultProfile) != "" {
+				proxyText, err = rt.app().RenderProxyEnv("", sh)
+				if err != nil {
+					return failf("%v", err)
+				}
 			}
 			if pathText != "" {
 				fmt.Fprintln(rt.out(), pathText)

@@ -6,14 +6,6 @@ set -gx BS_SHELL fish
 function bs
     if test (count $argv) -ge 2
         switch $argv[1]
-            case proxy
-                if contains -- $argv[2] on off use
-                    set -lx BS_SHELL_HOOK 1
-                    command bs $argv
-                    or return $status
-                    eval (command bs proxy env --apply --shell fish)
-                    return
-                end
             case repo
                 if test "$argv[2]" = cd; and test (count $argv) -eq 3; and not string match -q -- '-*' $argv[3]
                     set -lx BS_SHELL_HOOK 1
@@ -61,11 +53,21 @@ function bs
     command bs $argv
 end
 
-# startproxy 可以带 profile 名（不带就用配置里的 default_profile）。
+# startproxy 把代理应用到当前 shell：不带参数用配置里的默认 profile，
+# 带参数只在本 shell 临时使用指定 profile（不改默认选择）。
 function startproxy
-    command bs proxy on $argv >/dev/null 2>&1; and eval (command bs proxy env --apply --shell fish)
+    set -l _bs_proxy_args --shell fish
+    if test (count $argv) -eq 1
+        set _bs_proxy_args --profile $argv[1] --shell fish
+    else if test (count $argv) -gt 1
+        echo '用法：startproxy [profile]' >&2
+        return 2
+    end
+    command bs proxy env $_bs_proxy_args | source
+    return $pipestatus[1]
 end
 
 function stopproxy
-    command bs proxy off >/dev/null 2>&1; and eval (command bs proxy env --apply --shell fish)
+    command bs proxy env --off --shell fish | source
+    return $pipestatus[1]
 end

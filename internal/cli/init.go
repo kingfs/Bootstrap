@@ -202,7 +202,7 @@ func (rt *Runtime) renderInitOverview(ov app.InitOverview) error {
 		}
 		fmt.Fprintln(w)
 	default:
-		fmt.Fprintln(w, "代理\t未启用（bs proxy use <名字> 可启用）")
+		fmt.Fprintln(w, "代理\t未设置默认（bs proxy use <名字> 可设置）")
 	}
 	fmt.Fprintf(w, "工具\t适用 %d：已装 %d，可升级 %d，缺失 %d\n",
 		ov.Tools.Applicable, ov.Tools.Installed, ov.Tools.Outdated, ov.Tools.Missing)
@@ -235,10 +235,10 @@ func (rt *Runtime) renderInitResult(res app.InitResult) error {
 	}
 	switch {
 	case res.Setup.ProxyConfigured && rt.Opts.DryRun:
-		fmt.Fprintf(rt.out(), "[dry-run] 会配置并启用代理 %s（profile %s）\n",
+		fmt.Fprintf(rt.out(), "[dry-run] 会配置代理默认 profile %s（%s）\n",
 			res.Setup.ProxyMasked, res.Setup.ProxyName)
 	case res.Setup.ProxyConfigured:
-		fmt.Fprintf(rt.out(), "代理已配置并启用：%s（profile %s）\n",
+		fmt.Fprintf(rt.out(), "代理默认 profile 已配置：%s（%s）\n",
 			res.Setup.ProxyMasked, res.Setup.ProxyName)
 	}
 	if res.SkipTools {

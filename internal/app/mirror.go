@@ -90,40 +90,38 @@ func (a *App) MirrorGet(ctx context.Context, inputs []string, opts MirrorOptions
 
 	results := make([]MirrorGetResult, 0, len(inputs))
 	var applyErr error
-	a.withProxyEnv(func() {
-		for _, in := range inputs {
-			plan, err := mgr.PlanMirror(in, root, mopts)
-			if err != nil {
-				applyErr = err
-				return
-			}
-			res := MirrorGetResult{
-				Input:  in,
-				Slug:   plan.Ref.Slug(),
-				Path:   plan.Path,
-				Action: string(plan.Action),
-				Reason: plan.Reason,
-			}
-			for _, c := range plan.Commands {
-				res.Commands = append(res.Commands, c.String())
-			}
-			if plan.Action == gitrepo.ActionSkip {
-				res.Status = "skipped"
-				res.Message = plan.Reason
-				results = append(results, res)
-				continue
-			}
-			out, err := mgr.ApplyMirror(ctx, plan, mopts)
-			res.Status, res.Message, res.Note = out.Status, out.Message, out.Note
-			if err != nil {
-				res.Status = "failed"
-				results = append(results, res)
-				applyErr = fmt.Errorf("%s: %w", in, err)
-				return
-			}
-			results = append(results, res)
+	for _, in := range inputs {
+		plan, err := mgr.PlanMirror(in, root, mopts)
+		if err != nil {
+			applyErr = err
+			return results, applyErr
 		}
-	})
+		res := MirrorGetResult{
+			Input:  in,
+			Slug:   plan.Ref.Slug(),
+			Path:   plan.Path,
+			Action: string(plan.Action),
+			Reason: plan.Reason,
+		}
+		for _, c := range plan.Commands {
+			res.Commands = append(res.Commands, c.String())
+		}
+		if plan.Action == gitrepo.ActionSkip {
+			res.Status = "skipped"
+			res.Message = plan.Reason
+			results = append(results, res)
+			continue
+		}
+		out, err := mgr.ApplyMirror(ctx, plan, mopts)
+		res.Status, res.Message, res.Note = out.Status, out.Message, out.Note
+		if err != nil {
+			res.Status = "failed"
+			results = append(results, res)
+			applyErr = fmt.Errorf("%s: %w", in, err)
+			return results, applyErr
+		}
+		results = append(results, res)
+	}
 	return results, applyErr
 }
 
@@ -140,9 +138,7 @@ func (a *App) MirrorSync(ctx context.Context, jobs int, opts MirrorOptions) ([]M
 	mopts := opts.toManager(root)
 	var statuses []gitrepo.MirrorStatus
 	var syncErr error
-	a.withProxyEnv(func() {
-		statuses, syncErr = mgr.SyncMirrors(ctx, root, jobs, mopts)
-	})
+	statuses, syncErr = mgr.SyncMirrors(ctx, root, jobs, mopts)
 	if syncErr != nil {
 		return nil, syncErr
 	}
@@ -241,11 +237,7 @@ func (a *App) MirrorConvertApply(ctx context.Context, report gitrepo.MirrorConve
 	}
 	var results []gitrepo.MirrorConvertResult
 	var err error
-	// 转换里的 ls-remote/fetch/LFS 都是网络操作，必须和 mirror get/sync 一样
-	// 注入代理环境（AGENTS §7）。
-	a.withProxyEnv(func() {
-		results, err = mgr.ApplyMirrorConversions(ctx, plans, opts.toManager(report.MirrorRoot, false))
-	})
+	results, err = mgr.ApplyMirrorConversions(ctx, plans, opts.toManager(report.MirrorRoot, false))
 	report.DryRun = false
 	report.Entries = results
 	a.removeConvertedFromRepoIndex(ctx, &report)

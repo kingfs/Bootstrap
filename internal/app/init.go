@@ -118,7 +118,7 @@ type InitSetup struct {
 	MirrorRoot string `json:"mirror_root,omitempty"`
 	// MirrorRootChanged 为真表示用户改了它，并已写进配置文件。
 	MirrorRootChanged bool `json:"mirror_root_changed,omitempty"`
-	// ProxyConfigured 为真表示这次新建/更新了代理 profile 并启用。
+	// ProxyConfigured 为真表示这次新建/更新了代理 profile 并设为默认 profile。
 	ProxyConfigured bool   `json:"proxy_configured,omitempty"`
 	ProxyName       string `json:"proxy_name,omitempty"`
 	// ProxyMasked 是脱敏后的代理地址（凭据只以 *** 出现，见 AGENTS.md §7）。
@@ -403,7 +403,7 @@ func (a *App) initSetup(ctx context.Context, opt InitOptions, overview *InitOver
 		return setup, err
 	}
 	if value = strings.TrimSpace(value); value != "" {
-		if err := a.applyInitProxy(ctx, value, opt.NoProxy); err != nil {
+		if err := a.applyInitProxy(value, opt.NoProxy); err != nil {
 			return setup, err
 		}
 		setup.ProxyConfigured = true
@@ -413,11 +413,11 @@ func (a *App) initSetup(ctx context.Context, opt InitOptions, overview *InitOver
 	return setup, nil
 }
 
-// applyInitProxy 把向导里输入的代理地址落成配置里的 profile 并启用。
+// applyInitProxy 把向导里输入的代理地址落成配置里的 profile 并设为默认。
 //
 // 走 `config set` 那条路（yaml.Node 原地改）而不是 `proxy add`：
 // 后者会重写整份配置、把默认配置里的说明头与注释全丢掉。
-func (a *App) applyInitProxy(ctx context.Context, proxyURL, noProxy string) error {
+func (a *App) applyInitProxy(proxyURL, noProxy string) error {
 	keys := []string{
 		"proxy.profiles." + initProxyProfile + ".http_proxy",
 		"proxy.profiles." + initProxyProfile + ".https_proxy",
@@ -448,8 +448,11 @@ func (a *App) applyInitProxy(ctx context.Context, proxyURL, noProxy string) erro
 		NoProxy:    noProxy,
 	}
 	a.Cfg.Proxy.DefaultProfile = initProxyProfile
-	_, err := a.ProxyUse(ctx, initProxyProfile)
-	return err
+	p := a.Cfg.Proxy.Profiles[initProxyProfile]
+	// 只在本次 init 进程内显式带上代理：后续的下载/安装子进程继承它。
+	// 不写 state；日常行为仍是“只有 startproxy 才改当前 shell 环境”。
+	a.Runner.Env = mergeMaps(a.Runner.Env, p.Env())
+	return nil
 }
 
 // finishInit 处理收尾：把 bs 受管块写进 shell 启动文件（可显式关掉）。

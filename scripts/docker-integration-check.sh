@@ -11,8 +11,9 @@
 #   · 镜像里没有 CA 证书时，所有 HTTPS 都失败在 x509 上——错误里必须说清该装什么；
 #   · 没有 git/curl 时 apt 路径还走不走得通；
 #   · 装完/卸完之后 `bs tool list` 是否立刻反映现状（探测缓存）；
-#   · 配了代理之后，bs 自己发起的下载是不是真的走了代理——用"把代理指向黑洞必须失败"
-#     这条反向对照来证明，而不是拿"下载成功"当证据。
+#   · 用 `bs proxy env` 把默认 profile 应用到当前 shell 后，bs 自己发起的下载是不是
+#     真的走了代理——用"把代理指向黑洞必须失败"这条反向对照来证明，而不是拿"下载成功"
+#     当证据（bs 自己不再从配置偷偷注入代理，只继承当前 shell 环境变量）。
 #
 # 注意顺序：容器里 **github.com 直连不通**（真实现象，也正因如此测试必须靠代理），
 # 所以"走代理的下载"都排在代理配置之后；关闭代理之后只验证"不再注入变量"这类语义，
@@ -95,8 +96,8 @@ assert_glob() { # 名称 模式
 # 取某个工具在 `bs tool list` 里的那一行（状态列是 installed/missing/...）
 tool_line() { printf '%s\n' "$1" | grep -E "^$2[[:space:]]" | head -1; }
 
-# bsrun：环境变量全清、PATH 收敛到系统目录。代理**不**从环境变量来（那正是被测对象），
-# 只能由 bs 自己的配置注入。
+# bsrun：除 PATH/沙箱目录外环境变量全清；代理变量从当前脚本 shell 转发进来。
+# 这样就等价于“用户先执行了 startproxy”：代理来自环境变量，而不是配置里的隐藏注入。
 bsrun() {
   env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     HOME="$HOME_DIR" \
@@ -104,6 +105,10 @@ bsrun() {
     BS_STATE_HOME="$STATE_HOME" \
     BS_CACHE_HOME="$CACHE_HOME" \
     NO_COLOR=1 \
+    HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
+    ALL_PROXY="${ALL_PROXY:-}" NO_PROXY="${NO_PROXY:-}" \
+    http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" \
+    all_proxy="${all_proxy:-}" no_proxy="${no_proxy:-}" \
     "$BIN" "$@"
 }
 
@@ -258,9 +263,11 @@ if have_proxy "代理全链路"; then
   bsr proxy list
   assert_contains "list 能看到它" "corp" "$OUT"
   bsr proxy use corp
-  assert_contains "激活成功" "corp" "$OUT"
+  assert_contains "设置默认 profile 成功" "corp" "$OUT"
+  eval "$(bsrun proxy env --shell bash)"
+  assert_eq "startproxy 等价的 env 渲染已应用" "$PROXY_URL" "${HTTPS_PROXY:-}"
   bsr proxy status
-  assert_contains "status 报告当前生效" "corp" "$OUT"
+  assert_contains "status 报告默认 profile" "corp" "$OUT"
 
   bsr proxy test
   assert_contains "proxy test 给出直连结论" "直连" "$OUT"
@@ -275,7 +282,7 @@ if have_proxy "代理全链路"; then
   # 用一个确定公开的仓库：本仓库还没推到 GitHub，连它会得到 401 要求输入用户名。
   bsr proxy exec -- git ls-remote https://github.com/octocat/Hello-World HEAD
   if [ "$RC" -eq 0 ]; then ok "带代理的 git 能连上 GitHub"; else bad "带代理的 git 连不上（退出码 ${RC}）：$(printf '%s' "$OUT" | head -c 300)"; fi
-  bsr proxy env --apply
+  bsr proxy env
   assert_contains "proxy env 输出可 eval 的语句" "$PROXY_URL" "$OUT"
 
   echo
@@ -318,6 +325,8 @@ if have_proxy "代理全链路"; then
   assert_contains "写入黑洞代理" "已写入" "$OUT"
   bsr proxy use blackhole
   assert_contains "切到黑洞代理" "blackhole" "$OUT"
+  eval "$(bsrun proxy env --shell bash)"
+  assert_eq "当前 shell 已切到黑洞代理" "http://127.0.0.1:9" "${HTTPS_PROXY:-}"
   rm -rf "$CACHE_HOME/downloads" # 逼它重新下载，否则会用缓存假成功
   bsr tool install lazygit --yes
   if [ "$RC" -ne 0 ]; then ok "黑洞代理下下载必须失败（退出码 ${RC}）"; else bad "黑洞代理下居然装成功了"; fi
@@ -328,18 +337,18 @@ if have_proxy "代理全链路"; then
   echo "== 正面对照：换回真代理，同一件事必须成功"
   bsr proxy use corp
   assert_contains "切回真代理" "corp" "$OUT"
+  eval "$(bsrun proxy env --shell bash)"
+  assert_eq "当前 shell 已切回真代理" "$PROXY_URL" "${HTTPS_PROXY:-}"
   bsr tool install lazygit --yes
   if [ "$RC" -eq 0 ]; then ok "再次走真代理装 lazygit 成功"; else bad "走真代理仍然失败（退出码 ${RC}）"; note "$(printf '%s' "$OUT" | head -c 400)"; fi
   assert_exists "走代理装出来的二进制存在" "$HOME_DIR/.local/bin/lazygit"
 
   echo
-  echo "== 显式关闭代理后不再注入变量"
-  bsr proxy off
-  assert_contains "关闭有回执" "已停用" "$OUT"
-  bsr proxy status
-  assert_contains_any "status 显示已关闭" "$OUT" "显式关闭" "未启用代理"
-  bsr proxy exec -- env
-  assert_not_contains "关闭后不再注入代理变量" "HTTPS_PROXY=" "$OUT"
+  echo "== 关闭当前 shell 代理（stopproxy 等价操作）"
+  out="$(bsrun proxy env --off --shell bash)"
+  assert_contains "proxy env --off 输出清除语句" "unset HTTP_PROXY" "$out"
+  eval "$out"
+  assert_eq "当前 shell 的 HTTPS_PROXY 已清除" "" "${HTTPS_PROXY:-}"
 fi
 
 echo

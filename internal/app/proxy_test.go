@@ -114,9 +114,7 @@ func TestProxyTestMasksProxyCredentials(t *testing.T) {
 		HTTPProxy:  "http://user:pw@127.0.0.1:9",
 		HTTPSProxy: "http://user:pw@127.0.0.1:9",
 	}
-	if _, err := a.ProxyUse(context.Background(), "corp"); err != nil {
-		t.Fatalf("ProxyUse: %v", err)
-	}
+	a.Cfg.Proxy.DefaultProfile = "corp"
 	res, err := a.ProxyTest(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatalf("ProxyTest: %v", err)

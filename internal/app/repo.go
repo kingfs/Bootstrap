@@ -65,14 +65,6 @@ func (a *App) RepoRoot() (string, string) {
 	return a.RepoManager().Root(a.Platform)
 }
 
-// withProxyEnv 在 fn 执行期间给 Runner 注入代理环境变量。
-func (a *App) withProxyEnv(fn func()) {
-	base := a.Runner.Env
-	a.Runner.Env = mergeMaps(base, a.NetworkEnv())
-	defer func() { a.Runner.Env = base }()
-	fn()
-}
-
 // RepoGet 处理一批仓库输入（URL / owner/repo / 带分支的网页地址）。
 //
 // 顺序执行：clone/pull 本身是 IO 密集且用户通常只给一两个仓库；
@@ -90,53 +82,51 @@ func (a *App) RepoGet(ctx context.Context, inputs []string, opts RepoOptions) ([
 
 	results := make([]RepoGetResult, 0, len(inputs))
 	var applyErr error
-	a.withProxyEnv(func() {
-		for _, in := range inputs {
-			plan, err := mgr.Plan(in, root, opts.toManager())
-			if err != nil {
-				applyErr = err
-				return
-			}
-			res := RepoGetResult{
-				Input:  in,
-				Slug:   plan.Ref.Slug(),
-				Path:   plan.Path,
-				Action: string(plan.Action),
-				Reason: plan.Reason,
-			}
-			for _, c := range plan.Commands {
-				res.Commands = append(res.Commands, c.String())
-			}
-			if plan.Action == gitrepo.ActionSkip {
-				res.Status = "skipped"
-				res.Message = plan.Reason
-				results = append(results, res)
-				continue
-			}
-			out, err := mgr.Apply(ctx, plan, opts.toManager())
-			res.Status, res.Message, res.Note = out.Status, out.Message, out.Note
-			if err != nil {
-				res.Status = "failed"
-				results = append(results, res)
-				applyErr = fmt.Errorf("%s: %w", in, err)
-				return
-			}
-			results = append(results, res)
-			// 干跑与计划阶段不写盘（AGENTS §4.2）；其余情况只要仓库真的在本地，
-			// 就并进轻量索引，后续 `repo list`/`repo cd` 无需先跑 `repo scan`。
-			//
-			// 这里刻意**不**按状态过滤：pull 因"脏工作区 / 游离 HEAD / 没有 upstream"
-			// 被跳过时状态也是 skipped，但仓库明明就在本地，把它漏掉正是用户
-			// "get 成功却 cd 不进去"的来源。
-			if a.DryRun || res.Status == "planned" {
-				continue
-			}
-			if err := upsertRepoIndex(ctx, mgr, root, plan.Path, plan.Ref.Slug()); err != nil {
-				applyErr = err
-				return
-			}
+	for _, in := range inputs {
+		plan, err := mgr.Plan(in, root, opts.toManager())
+		if err != nil {
+			applyErr = err
+			return results, applyErr
 		}
-	})
+		res := RepoGetResult{
+			Input:  in,
+			Slug:   plan.Ref.Slug(),
+			Path:   plan.Path,
+			Action: string(plan.Action),
+			Reason: plan.Reason,
+		}
+		for _, c := range plan.Commands {
+			res.Commands = append(res.Commands, c.String())
+		}
+		if plan.Action == gitrepo.ActionSkip {
+			res.Status = "skipped"
+			res.Message = plan.Reason
+			results = append(results, res)
+			continue
+		}
+		out, err := mgr.Apply(ctx, plan, opts.toManager())
+		res.Status, res.Message, res.Note = out.Status, out.Message, out.Note
+		if err != nil {
+			res.Status = "failed"
+			results = append(results, res)
+			applyErr = fmt.Errorf("%s: %w", in, err)
+			return results, applyErr
+		}
+		results = append(results, res)
+		// 干跑与计划阶段不写盘（AGENTS §4.2）；其余情况只要仓库真的在本地，
+		// 就并进轻量索引，后续 `repo list`/`repo cd` 无需先跑 `repo scan`。
+		//
+		// 这里刻意**不**按状态过滤：pull 因"脏工作区 / 游离 HEAD / 没有 upstream"
+		// 被跳过时状态也是 skipped，但仓库明明就在本地，把它漏掉正是用户
+		// "get 成功却 cd 不进去"的来源。
+		if a.DryRun || res.Status == "planned" {
+			continue
+		}
+		if err := upsertRepoIndex(ctx, mgr, root, plan.Path, plan.Ref.Slug()); err != nil {
+			applyErr = err
+			return results, applyErr
+		}
+	}
 	return results, applyErr
 }
 
@@ -286,9 +276,7 @@ func (a *App) RepoSync(ctx context.Context, jobs int, opts RepoOptions) ([]RepoS
 	}
 	var statuses []gitrepo.RepoStatus
 	var syncErr error
-	a.withProxyEnv(func() {
-		statuses, syncErr = mgr.Sync(ctx, root, jobs, opts.toManager())
-	})
+	statuses, syncErr = mgr.Sync(ctx, root, jobs, opts.toManager())
 	if syncErr != nil {
 		return nil, syncErr
 	}

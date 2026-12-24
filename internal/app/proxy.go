@@ -23,7 +23,6 @@ import (
 // ProxySummary 是 `bs proxy status` 的结构化结果。
 type ProxySummary struct {
 	Active     string            `json:"active,omitempty"`
-	Mode       string            `json:"mode"`
 	Source     string            `json:"source"`
 	Detail     string            `json:"detail"`
 	HTTPProxy  string            `json:"http_proxy,omitempty"`
@@ -51,7 +50,6 @@ func (a *App) ProxyStatus() (ProxySummary, error) {
 	}
 	masked := proxy.Masked(res.Profile)
 	summary := ProxySummary{
-		Mode:       a.ProxyService().Mode(),
 		Source:     string(res.Source),
 		Detail:     res.Detail,
 		HTTPProxy:  masked.HTTPProxy,
@@ -78,10 +76,7 @@ func (a *App) ProxyStatus() (ProxySummary, error) {
 // ProxyProfiles 列出全部 profile（含活跃标记）。
 func (a *App) ProxyProfiles() ([]ProxyProfileInfo, error) {
 	svc := a.ProxyService()
-	activeName, _, err := svc.ActiveName()
-	if err != nil {
-		return nil, err
-	}
+	activeName := strings.TrimSpace(a.Cfg.Proxy.DefaultProfile)
 	names := svc.Names()
 	out := make([]ProxyProfileInfo, 0, len(names))
 	for _, name := range names {
@@ -103,15 +98,15 @@ func (a *App) ProxyProfiles() ([]ProxyProfileInfo, error) {
 	return out, nil
 }
 
-// ProxyUse 激活一个 profile（写入 state）。
+// ProxyUse 设置默认 profile（持久化到配置的 proxy.default_profile）。
 //
-// 名称为空时使用配置里的 default_profile；两者都没有则报错。
+// 它只改“以后 startproxy / 状态展示默认用哪个”，不修改当前 shell 环境变量；
+// 当前终端要立刻生效，请运行 shell 函数 startproxy。
 func (a *App) ProxyUse(ctx context.Context, name string) (proxy.Resolution, error) {
+	_ = ctx
+	name = strings.TrimSpace(name)
 	if name == "" {
-		name = a.Cfg.Proxy.DefaultProfile
-	}
-	if name == "" {
-		return proxy.Resolution{}, fmt.Errorf("no proxy profile given and proxy.default_profile is empty")
+		return proxy.Resolution{}, fmt.Errorf("proxy profile name is required (run `bs proxy list` to see profiles)")
 	}
 	p, err := a.ProxyService().Lookup(name)
 	if err != nil {
@@ -120,40 +115,22 @@ func (a *App) ProxyUse(ctx context.Context, name string) (proxy.Resolution, erro
 	res := proxy.Resolution{Name: name, Profile: p, Source: proxy.SourceConfig, Detail: "config profile " + name}
 
 	if a.DryRun {
-		a.Log.Info("dry-run: would activate proxy profile", "profile", name)
+		a.Log.Info("dry-run: would set default proxy profile", "profile", name)
 		return res, nil
 	}
-	if err := a.EnsureRuntimeDirs(); err != nil {
+	if _, err := a.ConfigSet("proxy.default_profile", name, false); err != nil {
 		return proxy.Resolution{}, err
 	}
-	changed, err := a.Store.SetActiveProfile(name)
-	if err != nil {
-		return proxy.Resolution{}, err
-	}
-	a.Log.Debug("proxy profile activated", "profile", name, "changed", changed)
+	// ConfigSet 只写文件；同步内存里的配置，后续同一进程内的 status/exec 立刻看到新默认值。
+	a.Cfg.Proxy.DefaultProfile = name
+	a.Log.Debug("default proxy profile set", "profile", name)
 	return res, nil
-}
-
-// ProxyOff 关闭代理（清空 state 中的活跃项）。
-func (a *App) ProxyOff(ctx context.Context) error {
-	if a.DryRun {
-		a.Log.Info("dry-run: would clear active proxy profile")
-		return nil
-	}
-	if err := a.EnsureRuntimeDirs(); err != nil {
-		return err
-	}
-	_, err := a.Store.SetActiveProfile("")
-	return err
 }
 
 // RenderProxyOff 渲染"清除代理变量"的语句（`bs proxy env --off`）。
 //
-// 与 RenderProxyEnv 刻意分开：`--off` 的语义是**无条件清空**。若把它当成
-// "apply=false 的渲染"，配置里只要有 `proxy.default_profile`，ActiveName() 就会
-// 返回那个 profile、于是又渲染出一串 `$env:HTTP_PROXY = ...`——用户看到的是
-// "明明加了 --off，代理还在"。（`bs proxy off` 走的是 apply 路径，先改 state
-// 再渲染清除语句，不受这个坑影响。）
+// 与 RenderProxyEnv 刻意分开：`--off` 的语义是**无条件清空**，
+// 即使配置里有 proxy.default_profile 也只输出 unset/清除语句。
 func (a *App) RenderProxyOff(shell string) (string, error) {
 	sh, err := proxyenv.NormalizeShell(shell)
 	if err != nil {
@@ -162,51 +139,30 @@ func (a *App) RenderProxyOff(shell string) (string, error) {
 	return proxyenv.RenderOff(sh)
 }
 
-// RenderProxyEnv 渲染代理环境变量。
+// RenderProxyEnv 渲染指定（或默认）profile 的代理环境变量语句。
 //
-// apply=true 表示"把当前 shell 对齐到 bs 的配置状态"：以 state/配置里的活跃
-// profile 为准，没有活跃项时输出清除语句（这是 `bs proxy off` 能真正关掉代理的原因），
-// 此时忽略从父进程继承来的代理变量。
-//
-// apply=false 是"展示当前实际生效的代理"，允许回退到环境变量。
-func (a *App) RenderProxyEnv(profileName string, apply bool, shell string) (string, error) {
+// profileName 为空时取配置里的 proxy.default_profile；两者都没有时输出清除语句，
+// 这样配置未初始化/损坏时 shell 启动路径也能安全执行。
+func (a *App) RenderProxyEnv(profileName, shell string) (string, error) {
 	sh, err := proxyenv.NormalizeShell(shell)
 	if err != nil {
 		return "", err
 	}
 	svc := a.ProxyService()
-
-	if profileName != "" {
-		p, err := svc.Lookup(profileName)
-		if err != nil {
-			return "", err
-		}
-		return proxyenv.RenderProfile(sh, p)
+	name := strings.TrimSpace(profileName)
+	if name == "" {
+		name = strings.TrimSpace(a.Cfg.Proxy.DefaultProfile)
 	}
-
-	name, _, err := svc.ActiveName()
+	if name == "" {
+		// 没有默认 profile 时等价于“不设置代理”：输出清除语句。
+		// 这样 `bs proxy env` 在配置损坏/未初始化时也能安全地被 shell 启动调用。
+		return proxyenv.RenderOff(sh)
+	}
+	p, err := svc.Lookup(name)
 	if err != nil {
 		return "", err
 	}
-	if name != "" {
-		p, err := svc.Lookup(name)
-		if err != nil {
-			return "", err
-		}
-		return proxyenv.RenderProfile(sh, p)
-	}
-
-	if apply {
-		return proxyenv.RenderOff(sh)
-	}
-	res, err := svc.Active()
-	if err != nil {
-		return "", err
-	}
-	if !res.Enabled() {
-		return proxyenv.RenderOff(sh)
-	}
-	return proxyenv.RenderProfile(sh, res.Profile)
+	return proxyenv.RenderProfile(sh, p)
 }
 
 // ProxyExec 在一个带代理的子进程里执行命令。
@@ -214,12 +170,13 @@ func (a *App) ProxyExec(ctx context.Context, profileName string, argv []string) 
 	if len(argv) == 0 {
 		return 2, fmt.Errorf("no command given")
 	}
-	env, err := a.ProxyService().NetworkEnv()
-	if err != nil {
-		return 1, err
+	name := strings.TrimSpace(profileName)
+	if name == "" {
+		name = strings.TrimSpace(a.Cfg.Proxy.DefaultProfile)
 	}
-	if profileName != "" {
-		p, err := a.ProxyService().Lookup(profileName)
+	var env map[string]string
+	if name != "" {
+		p, err := a.ProxyService().Lookup(name)
 		if err != nil {
 			return 1, err
 		}

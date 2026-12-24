@@ -153,9 +153,14 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
 
 ## 7. 代理与 shell 集成的既有决策（不要推翻）
 
-- 子进程**不能**修改父 shell 的环境变量，也**不能**修改父 shell 的当前目录。所以
-  "当前 shell 立即生效"用**同名 shell 函数包装**实现（`tools/snippets/*/10-proxy.*`）：
-  只拦截 `bs proxy on|off|use`、`bs repo cd`、`bs repo get --cd`，其余子命令直通。
+- 子进程**不能**修改父 shell 的环境变量，也**不能**修改父 shell 的当前目录。代理相关分工：
+  - `bs proxy use <profile>` 只改配置里的 `proxy.default_profile`（持久化），不改当前 shell；
+  - shell 函数 `startproxy [profile]` / `stopproxy` 只改当前 shell（调用 `bs proxy env` 并 eval）；
+  - `bs` 自己发起的网络操作**只继承当前进程环境变量**，不再从配置默认 profile 自动注入；
+  - 不要恢复 `bs proxy on` / `bs proxy off`、state 里的 proxy mode/active、或 `proxy.auto_apply` /
+    `proxy.override_existing`：这些都会把“默认选择”和“当前 shell 开关”变成互相覆盖的两层。
+- `tools/snippets/*/10-proxy.*` 里的同名 `bs` 包装函数现在只拦截 `bs repo cd`、`bs repo get --cd`
+  （不再拦截任何 `bs proxy ...` 子命令），其余子命令直通。`BS_SHELL_HOOK` 只与目录切换有关；
   `repo get --cd` 的约定：只在真的该切换时往 stdout 写一行"标记+目标目录"，且 `BS_SHELL_HOOK`
   置位时把表格改走 stderr；默认不切换，只允许单个仓库，与 `--json` 互斥。
 - rc 里只允许出现一个受管块，标记固定为：
@@ -168,12 +173,12 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
 - 补全**复用这同一个受管块**（ADR-0016）：`bs completion install [shell]` 只做"把 `shell.completion`
   置真 + 确保受管块最新"两件事，补全片段由 `bs shell init` 现算，rc 里不会出现第二组标记。
   开关默认关（与 `auto_proxy` 同理：不擅自改变每个新 shell 的行为）。
-- `bs proxy off` 是**显式关闭**（state 里记 `mode=off`）：此后不再回退到环境变量，
-  直到用户重新 `bs proxy use <name>`。
+- `bs proxy env [--profile P] [--off]` 是纯渲染：默认 profile 为空时（或 `--off`）输出清除语句；
+  不存在 `--apply` / state apply 路径。`startproxy` 无参用 `proxy.default_profile`，带参数只对
+  当前 shell 临时用指定 profile，不改默认。`stopproxy` 等价于 eval `bs proxy env --off`。
 - 包装函数只对**被拦截的那一次调用**置位 `BS_SHELL_HOOK=1`（常量 `shellsnip.HookEnv`，
-  片段里硬编码了同名变量）：`bs proxy on/off/use` 因此知道"马上会有人 eval 输出"，
-  正常路径只打一行结果，没置位时才在 stderr 提示 `bs shell install`。
-  改 `internal/cli/proxy.go` 的输出或三个 `10-proxy.*` 片段时，两边要一起改。
+  片段里硬编码了同名变量）；目前只有 repo 目录切换使用它。`startproxy`/`stopproxy`
+  不依赖 `BS_SHELL_HOOK`。改 `internal/cli/proxy.go` 或三个 `10-proxy.*` 片段时要同步测试。
 - 凭据只能在日志/输出里以 `***` 出现（`proxyenv.MaskProxyURL`、`cmdx.Runner.Redact`）。
 - `bs proxy test` 的"直连"必须**真的直连**：用 `&http.Transport{}`（`Proxy` 为 nil），
   不要用 `http.Client{}`——nil Transport 会落到会读 `HTTP(S)_PROXY` 的 `http.DefaultTransport`，
@@ -256,10 +261,10 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
   `<文档>\PowerShell`；"文档"是可能被重定向的已知文件夹，`pkg/hostinfo.DocumentsDir` 只在
   `home` 等于当前登录用户家目录时才读注册表——**别去掉这道闸门**，否则单测/smoke 会写到
   真实用户的 profile 里。改这块时 Windows 真机上半分钟就能验：
-  `cmd /c "bin\bs.exe proxy env --apply"` 应当是 `set "..."`，PowerShell 里应当是 `$env:... = ...`。
-- **cmd.exe 没有 rc 文件**：`bs proxy on/off` 在 cmd 里除了改 state，还会在 stderr 打出
-  "for /f ... do @%i" 的一行（`internal/cli.CmdProxyApplyLine`，`%i` 在 `.cmd` 文件里要写 `%%i`）。
-  别把它改成装包装函数——cmd 没有 rc 可写，能生效的只有这一行或 `bs proxy exec`。
+  `cmd /c "bin\bs.exe proxy env --shell cmd"` 应当是 `set "..."`，PowerShell 里应当是 `$env:... = ...`。
+- **cmd.exe 没有 rc 文件**：没有 `startproxy`/`stopproxy` 函数可装；文档给出的手动形式是
+  `for /f "delims=" %i in ('bs proxy env --shell cmd') do @%i`（清除用 `--off`，写进 `.cmd`
+  文件时把 `%i` 改成 `%%i`）。别试图给 cmd 装包装函数；能生效的只有这一行或 `bs proxy exec`。
 - `tools/common.yaml` 里两个**故意留着的缺口**（别当成漏写，见 design §6.4）：
   `rust-analyzer` 在 Ubuntu/Debian 上暂无方式（官方 Release 不发布校验和，也不能用
   `via: release`；那边先用 `rustup component add rust-analyzer`）；`kustomize` 的 tag 带前缀
@@ -429,9 +434,10 @@ make release-check # 发布流程彩排：打包后用 install.sh 从本地站�
   只认环境变量、不落配置，`app.New` 里统一应用一次；它们同时决定产物与 `checksums.txt` 的来源，
   **等于把 GitHub 的信任转交给镜像**（design §16 第 7 条）。改动下载路径时别绕过
   `pkg/ghrelease` 自己拼 github.com，否则镜像和彩排都会漏掉这条路径。
-- 代理注入的语义见 `internal/proxy.Service.NetworkEnv`：`override_existing=false` 时
-  **同一组变量用 shell 里的值**，绝不能"这一组就不注入"——`httpx` 把注入的 env 当权威，
-  缺键即等于直连。改动这块务必跑 `internal/proxy` 的单测与 `make e2e`。
+- 代理环境变量的语义：`bs` 自身网络操作与子进程**直接继承当前进程环境变量**（`httpx.New(..., nil)`、
+  `cmdx.Runner` 默认继承 `os.Environ`），不再有 `NetworkEnv` 注入层。`startproxy`/`stopproxy`
+  改的是当前 shell，因此同时控制 shell 与 bs 子进程；`bs proxy exec` 是显式一次性覆盖。
+  改动这块务必跑 `internal/proxy`、`internal/app/proxy_test.go` 与相关 smoke。
 - `make e2e` 走网络，**默认依赖 `build`**（脚本自己不做构建）；它会在沙箱里真下载
   release 归档并校验 sha256，因此既能验证网络路径，也最容易暴露清单里的
   `strip_components`/asset 名写错。

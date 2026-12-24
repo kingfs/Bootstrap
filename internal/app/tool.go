@@ -649,7 +649,9 @@ func (a *App) engine(loaded *manifest.Loaded) (*install.Engine, error) {
 // installEnv 构造真实执行环境。
 func (a *App) installEnv() install.ExecEnv {
 	return install.NewOSEnv(install.OSEnvOptions{
-		Env:       mergeMaps(a.Runner.Env, a.NetworkEnv()),
+		// Env 只包含显式注入的覆盖项（init 采集到代理时用的临时覆盖）。
+		// 为空时 httpx 与子进程都直接继承当前进程环境变量，即当前 shell 的代理。
+		Env:       a.Runner.Env,
 		ExtraPath: a.extraPathDirs(),
 		HomeDir:   a.Paths.HomeDir,
 		GOOS:      a.manifestGOOS(),

@@ -89,12 +89,11 @@ Assert-Contains '配置合法' '配置合法' $out
 Write-Host "`n== 代理" -ForegroundColor Cyan
 $out = & $Bin proxy list | Out-String
 Assert-Contains 'proxy list' 'local' $out
-$out = & $Bin proxy env --apply --shell pwsh | Out-String
+$out = & $Bin proxy env --shell pwsh | Out-String
 Assert-Contains 'pwsh 代理渲染' '$env:HTTP_PROXY' $out
 $out = & $Bin proxy env --shell json | Out-String
 Assert-Contains 'json 代理渲染' 'HTTPS_PROXY' $out
-& $Bin proxy off | Out-Null
-$out = & $Bin proxy env --apply --shell pwsh | Out-String
+$out = & $Bin proxy env --off --shell pwsh | Out-String
 Assert-Contains 'off 输出清除语句' 'Remove-Item Env:HTTP_PROXY' $out
 
 Write-Host "`n== shell 片段" -ForegroundColor Cyan

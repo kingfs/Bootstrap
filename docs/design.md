@@ -6,7 +6,7 @@
 >
 > **修订记录**
 > - v0.1：首轮整体功能与架构设计，需求 1–9 全覆盖。
-> - v0.2：确立**管理器优先/薄实现**原则（Go 用 `g`，Node 用 `fnm`/`nvm`，Python 用 `uv`）；新增 `pkg/` 准入规则与 `internal/platform`、`internal/execx` 的取消；清单新增 `kind: versionmgr`、`depends_on`、`via: manager`、`enabled`；方法链新增 `--no-fallback` 与系统包管理器护栏；新增 §8.4 Shell 集成子系统（同名函数包装实现 `bs proxy on` 当前 shell 立即生效 + rc 受管块 + 用户片段目录）；取消 deb/rpm/brew/scoop/winget 分发；自更新仅 sha256；路线图改为"先打通 CLI 主干，再持续补清单"。
+> - v0.2：确立**管理器优先/薄实现**原则（Go 用 `g`，Node 用 `fnm`/`nvm`，Python 用 `uv`）；新增 `pkg/` 准入规则与 `internal/platform`、`internal/execx` 的取消；清单新增 `kind: versionmgr`、`depends_on`、`via: manager`、`enabled`；方法链新增 `--no-fallback` 与系统包管理器护栏；新增 §8.4 Shell 集成子系统（同名 shell 函数实现当前 shell 生效 + rc 受管块 + 用户片段目录）；取消 deb/rpm/brew/scoop/winget 分发；自更新仅 sha256；路线图改为"先打通 CLI 主干，再持续补清单"。
 > - v0.3：shell 片段**主要随仓库内置**发布（ADR-0012）；fallback 默认值改为"交互开 / 非交互关"（ADR-0013）；首批清单收窄到 linux + darwin，Windows 延后（ADR-0014）。**设计评审收敛，可进入 M0。**
 
 ---
@@ -217,7 +217,7 @@ Bootstrap/
 |---|---|---|
 | config | 见上表 | `%AppData%\bootstrap` |
 | shell 片段（受管） | `<config>/shell/` | `<config>\shell\` |
-| state（活跃 profile、安装记录） | `$XDG_STATE_HOME/bootstrap` → `~/.local/state/bootstrap` | `%LocalAppData%\Bootstrap\state` |
+| state（安装记录） | `$XDG_STATE_HOME/bootstrap` → `~/.local/state/bootstrap` | `%LocalAppData%\Bootstrap\state` |
 | cache（下载缓存、探测缓存） | `$XDG_CACHE_HOME/bootstrap` → `~/.cache/bootstrap`（`downloads/` 可随时删除） | `%LocalAppData%\Bootstrap\cache` |
 
 `bs config path` 打印全部实际路径（含来源层级），`bs config path --json` 供脚本消费。
@@ -293,8 +293,6 @@ mirror:
 
 proxy:
   default_profile: local
-  auto_apply: true      # bs 自身发起的网络操作自动注入代理
-  override_existing: false
   profiles:
     local:
       http_proxy:  http://127.0.0.1:7890
@@ -1076,33 +1074,29 @@ argv 与退出码，实时）与文件日志 `<state>/logs/<时间>-<工具>.log
 
 ## 8. 代理子系统（需求 5、6）
 
-### 8.1 四条使用路径（含"当前 shell 立即生效"）
+### 8.1 使用路径（默认 profile 与当前 shell 分开）
 
 | 路径 | 谁受益 | 机制 | 是否需要改 rc |
 |---|---|---|---|
-| **A. Shell 函数包装**（主用法） | 你自己在终端里敲 `bs proxy on` / `bs repo cd` | `bs shell install` 往 rc 的**受管块**里注入一个与二进制同名的 `bs` shell 函数：拦截 `bs proxy on/off/use` → 先执行真二进制（持久化活跃 profile）→ 再 `eval "$(bs proxy env --apply)"` 注入**当前 shell**；也拦截 `bs repo cd` / `bs repo get --cd`，把真二进制给出的目录 `cd` 过去 | 需要一次，且由 `bs` 自动写入 |
-| **B. 显式 eval** | 已有自己的 rc 习惯、或用别的 shell | `eval "$(bs proxy env local)"` / `--shell fish` 等 | 需要 |
-| **C. 零 rc 改动** | 临时机器、CI、不想碰 rc | `bs proxy exec -- <cmd>`（一次性）；`bs shell [--profile P]`（开一个环境已装配的子 shell）；`cd "$(bs repo cd <repo>)"` | 不需要 |
-| **D. 自动注入**（需求 5） | `bs` 自己发起的 clone / 下载 / 包管理器命令 | 执行前把活跃 profile 的 env 合并进 `ExecEnv.Env()`；`proxy.override_existing=false` 时**不覆盖**用户已有的 `HTTP_PROXY` | 不需要 |
+| **A. Shell 函数**（当前 shell） | `startproxy [profile]` / `stopproxy` | `bs shell install` 往 rc 的**受管块**注入 `startproxy` / `stopproxy`：前者调用 `bs proxy env --profile P` / `bs proxy env` 并 `eval` 到**当前 shell**，后者 `eval` `bs proxy env --off`；它们不修改默认 profile | 需要一次，且由 `bs` 自动写入 |
+| **B. 显式 eval** | 已有自己的 rc 习惯、或用别的 shell | `eval "$(bs proxy env [--profile P])"` / `--shell fish` 等 | 不需要（但得自己记住） |
+| **C. 零 rc 改动** | 临时机器、CI、不想碰 rc | `bs proxy exec [--profile P] -- <cmd>`（一次性）；`bs shell [--profile P]`（开一个环境已装配的子 shell）；`cd "$(bs repo cd <repo>)"` | 不需要 |
+| **D. bs 自身网络** | `bs` 自己发起的 clone / 下载 / 包管理器命令 | **只继承当前进程环境变量**（即 startproxy 导出的变量）；不读配置里的 `proxy.default_profile`，也不再保留隐藏的自动注入开关 | 不需要 |
 
-> **必须说清楚的技术事实**：任何子进程都**无法**修改父 shell 的环境变量，也**无法**修改父 shell 的当前目录（POSIX 硬约束）。所以"敲 `bs proxy on` 当前 shell 就生效""敲 `bs repo cd` 就换目录"只有一种诚实实现——**rc 里有一个同名 shell 函数做中转**，这正是 `nvm`、`direnv`、`zoxide`、`conda` 的通行做法。区别在于：`bs` 的这一行由 `bs shell install` **自动写入且可自动升级**，你永远不会手写、也不会在换电脑时漏掉。
+> **必须说清楚的技术事实**：任何子进程都**无法**修改父 shell 的环境变量，也**无法**修改父 shell 的当前目录（POSIX 硬约束）。所以“当前 shell 生效”只有一种诚实实现——rc 里有 shell 函数做中转，这正是 `nvm`、`direnv`、`zoxide`、`conda` 的通行做法。区别在于：`bs` 的这一行由 `bs shell install` **自动写入且可自动升级**。
 
-**路径 A 的实际效果**（rc 里只有一行 `eval "$(bs shell init bash)"`，内容是动态渲染的）：
+**默认 profile 只负责“选谁”**：`bs proxy use <name>` 把名字写进配置的 `proxy.default_profile`（持久化）；
+它不修改当前 shell，也不声称已生效。**当前 shell 只由 `startproxy` / `stopproxy` 管。**
+
+**实际效果**（rc 里只有一行 `eval "$(bs shell init bash)"`，内容是动态渲染的）：
 
 ```bash
 bs() {                                   # 与二进制同名的包装函数（由 bs shell init 输出）
   case "${1:-}.${2:-}" in
-    proxy.on|proxy.off|proxy.use)
-      # BS_SHELL_HOOK 只作用于这一次调用：真二进制据此知道"马上就会有人 eval 它
-      # 的输出"，于是不再打印"当前 shell 没生效"的提示（见 internal/shellsnip.HookEnv）。
-      BS_SHELL_HOOK=1 command bs "$@" || return $?   # ① 真二进制：持久化活跃 profile
-      eval "$(command bs proxy env --apply)"   # ② 注入当前 shell（off 时输出 unset）
-      ;;
-    repo.cd)
-      # 只在 `bs repo cd <一个仓库>` 时接管；路径由真二进制输出。
+    repo.cd)                             # 目录切换才需要 shell 函数中转
       if [ "$#" -eq 3 ] && [ "${3#-}" = "${3}" ]; then
-        _bs_repo_dir=$(BS_SHELL_HOOK=1 command bs repo cd "$3") || return $?
-        cd -- "$_bs_repo_dir"
+        _bs_repo_dir=$(BS_SHELL_HOOK=1 command bs repo cd "${3}") || return $?
+        cd -- "${_bs_repo_dir}"
       else
         command bs "$@"
       fi
@@ -1113,15 +1107,21 @@ bs() {                                   # 与二进制同名的包装函数（�
     *) command bs "$@" ;;                 # 其余命令直通
   esac
 }
-# 手感保留：`startproxy [profile]`（不给就用 default_profile）与 `stopproxy`。
-# 个人/公司专属的别名请放用户片段（<config>/shell/posix/10-proxy.sh 同名整体覆盖本文件）：
-startproxy() { command bs proxy on "$@" ; eval "$(command bs proxy env --apply)"; }
-stopproxy()  { command bs proxy off      ; eval "$(command bs proxy env --apply)"; }
+# 代理只由这两个用户函数改当前 shell；默认 profile 用 `bs proxy use` 改。
+startproxy() {
+  if [ "$#" -eq 1 ]; then
+    _bs_proxy_out=$(command bs proxy env --profile "$1" --shell "${BS_SHELL:-bash}") || return $?
+  else
+    _bs_proxy_out=$(command bs proxy env --shell "${BS_SHELL:-bash}") || return $?
+  fi
+  eval "${_bs_proxy_out}"
+}
+stopproxy() { eval "$(command bs proxy env --off --shell "${BS_SHELL:-bash}")"; }
 ```
 
 `repo.get` 那一支的 `--cd` 扫描逻辑见 `tools/snippets/posix/10-proxy.sh`：三个家族都只认
 `--cd` / `--cd=true`，`--help` 与 `--cd=false` 原样直通。
-
+`BS_SHELL_HOOK` 现在只与目录切换（`repo cd` / `repo get --cd`）有关，不再拦截代理命令。
 fish 用函数作用域的 `set -lx BS_SHELL_HOOK 1`，pwsh 在调用前后还原 `$env:BS_SHELL_HOOK`——
 三个家族都保证这个标记不会漏进用户的其它命令。
 
@@ -1130,37 +1130,37 @@ fish 用函数作用域的 `set -lx BS_SHELL_HOOK 1`，pwsh 在调用前后还�
 ### 8.2 命令
 
 ```
-bs proxy list                      # 列出所有 profile 及默认者
-bs proxy show [profile]            # 展示将导出的具体变量
-bs proxy on [profile]              # 设为活跃 profile（写 state）；有包装函数时当前 shell 立即生效
-bs proxy off                       # 清空活跃 profile（当前 shell 立即 unset）
-bs proxy use <profile>             # on 的别名（必须给 profile，脚本里更好读）
-bs proxy status                    # 活跃 profile + 来源；shell 里已有的代理变量只在 -v 时列出
-bs proxy env [profile]             # 输出可 eval 的环境变量族（按 --shell 渲染）
-      --shell bash|zsh|fish|pwsh|cmd|dotenv|json
-      --apply                      # 按"当前活跃 profile"渲染；无活跃 profile 时输出 unset/清除语句
-      --print                      # 只打印，不做任何 state 变更
-bs proxy exec [profile] -- <cmd...># 临时带代理执行命令（无需 eval）
+bs proxy list                      # 列出所有 profile 及默认者（*）
+bs proxy status                    # 默认 profile / 环境变量来源、地址；shell 已存在的变量只在 -v 时列出
+bs proxy use <profile>             # 设置默认 profile（写配置 proxy.default_profile，持久化；不改当前 shell）
+bs proxy env [--profile P] [--off] [--shell S]
+                                   # 纯渲染：输出设置/清除代理变量的 shell 语句（供 eval / shell 函数）
+bs proxy exec [--profile P] -- <cmd...>  # 临时带代理执行命令（不写状态；省略 --profile 用默认 profile，都没有则继承环境）
 bs proxy test [url]                # 分别测直连与代理连通性/延迟（直连不读环境代理）
 bs proxy add <name> --http ... --no-proxy ...   # 快速新增 profile（写用户配置）
 ```
 
-`bs proxy on` **只改 state 文件**（持久化默认 profile），绝不修改 rc；rc 的生效由 §8.1 的包装函数或 `eval` 完成。
+**已删除**：`bs proxy on`（与 `use` 重复且无参时覆盖显式选择）、`bs proxy off`（不在当前 shell 层，
+关闭当前 shell 用 `stopproxy`；`bs` 自身网络只继承环境变量，无需持久关闭状态）。
+`bs proxy use` 只改默认配置；当前 shell 生效要 `startproxy`（输出一行提示即说明这一点）。
+`bs proxy env` 不带 `--profile` 时使用默认 profile；没有默认 profile 时输出清除语句（保证配置损坏/未初始化时
+shell 启动安全）。`--off` 无条件输出清除语句。
 
-**输出纪律**：`on`/`use`/`off` 在正常路径上只打一行结果（`代理 profile 已激活：corp`），
-"当前 shell 为什么不生效、怎么生效"这类说明放在 `--help` 的 Long 里；只有检测到
-`BS_SHELL_HOOK` 没置位（说明没人会 eval 输出）时，才在 **stderr** 补一句 `bs shell install`。
-`bs proxy add` 默认输出以 YAML 注释开头，整段可直接粘进配置文件；`bs proxy status` 里的
-"shell 里已有的代理变量"只有 `-v` 才展开（`--json` 始终保留）。
+`bs proxy exec` / `bs proxy test` / `bs proxy status` 的默认来源是 `proxy.default_profile`；
+没有默认 profile 时 `status`/`test` 可回退到当前环境变量（`Source=env`）。
+`bs` 自己发起的网络操作不经过这层解析：它直接继承当前进程环境变量。
+
+**输出纪律**：`bs proxy use` 只打一行（`默认代理 profile 已设为：corp（当前终端生效请运行 startproxy）`），
+`bs proxy env` 只输出可 eval 的语句，提示与解释放 `--help` 与 stderr/错误路径。
 
 `bs proxy test` 的两列刻意分开：`直连(不走代理)` **不走任何代理**——它用的是
 `&http.Transport{}`（`Proxy` 为 nil），而不是 `http.Client{}`（nil Transport 会落到读
-`HTTP(S)_PROXY` 的 `http.DefaultTransport`）；`代理(...)` 那一列才走当前活跃 profile，
-行尾用"（经 <脱敏地址>）"标出实际打到的上游。两列分开才有诊断价值：直连偷用环境代理时，
-公司网关 MITM 造成的 x509 会被读成"直连不可用"，而真正的问题在代理那一侧。
-注意 Go 的 `ProxyFromEnvironment` 对回环地址有"一律不走代理"的特例，所以这条性质的
+`HTTP(S)_PROXY` 的 `http.DefaultTransport`）；`代理(...)` 那一列才走默认 profile/环境代理，
+行尾用“（经 <脱敏地址>）”标出实际打到的上游。两列分开才有诊断价值：直连偷用环境代理时，
+公司网关 MITM 造成的 x509 会被读成“直连不可用”，而真正的问题在代理那一侧。
+注意 Go 的 `ProxyFromEnvironment` 对回环地址有“一律不走代理”的特例，所以这条性质的
 回归测试必须把目标绑在**非回环**地址上（`internal/app/proxy_test.go`）。
-两列的错误都过一遍 `httpx.TLSHint`：缺系统 CA 时补一句"去装系统 CA"的提示，与下载路径同口径。
+两列的错误都过一遍 `httpx.TLSHint`：缺系统 CA 时补一句“去装系统 CA”的提示，与下载路径同口径。
 
 ### 8.3 按平台渲染
 
@@ -1173,8 +1173,8 @@ bs proxy add <name> --http ... --no-proxy ...   # 快速新增 profile（写用�
 | dotenv | `HTTP_PROXY=...`（供 `docker --env-file`、其他脚本 source） |
 
 - 同时设置**大写与小写**两套变量，`no_proxy`/`NO_PROXY` 同值——完全复刻你现有 rc 脚本的行为。
-- `--apply` 在"无活跃 profile"时输出**清除语句**（`unset HTTP_PROXY ...` / `set -e HTTP_PROXY` / `Remove-Item Env:HTTP_PROXY`），保证 `bs proxy off` 真的能关掉，而不只是留着旧值。
-- 渲染逻辑全部在 `pkg/proxyenv`（纯函数：`Render(profile, shell) (string, error)`），被 `proxy`、`env`、`shellsnip` 三处共用——这就是 §4.1 里"上移 `pkg/`"的典型收益。
+- 没有默认 profile / `--off` 时输出**清除语句**（`unset HTTP_PROXY ...` / `set -e HTTP_PROXY` / `Remove-Item Env:HTTP_PROXY`）。
+- 渲染逻辑全部在 `pkg/proxyenv`（纯函数：`Render(profile, shell) (string, error)`），被 `proxy`、`env`、`shellsnip` 三处共用——这就是 §4.1 里“上移 `pkg/`”的典型收益。
 
 ### 8.4 Shell 集成子系统（把你喜欢的脚本搬进仓库，换机器不再 copy）
 
@@ -1233,7 +1233,8 @@ eval "$(bs shell init bash)"
 
 ### 8.5 探测与安全
 
-- **proxy env 自动识别**（需求 5）：执行网络操作前，按 `bs 配置 profile > 环境变量 HTTP(S)_PROXY > 系统代理（macOS `scutil --proxy`、Windows 注册表 `ProxyServer`、Linux `gsettings`/env）》的顺序解析；`bs proxy status` 展示每一项来源。
+- **proxy 状态展示**：`bs proxy status` 解析默认 profile 与当前环境变量（默认 profile 优先展示，其次环境变量）；
+  bs 自身网络操作不再解析配置，直接继承当前进程环境变量（`proxy.default_profile` 只决定 `bs proxy env` / `startproxy` 无参的默认值）。
 - **连通性测试**：先直连，失败再用代理；`--check-network` 时给 3s 超时，避免离线环境下卡住。
 - **凭据**：profile 支持 `http_proxy: http://user:${BS_PROXY_PASS}@host:port`，密码可来自环境变量或系统 keyring（后续增强），**不落明文**（至少支持 env 引用语法 `${VAR}`）。
 
@@ -1277,7 +1278,7 @@ eval "$(bs shell init bash)"
 - `repo.root` 缺省探测顺序：配置值 → `<repo.root>` 存在则用 → Linux/macOS `~/src`；Windows `D:/src`（存在则用，否则 `%USERPROFILE%\src`）。
 - `bs repo root` 打印实际根目录与来源；`bs repo get --print-path` 仍推迟。
   `bs repo get <repo> --cd` 已实现：完成后切到该仓库目录（默认不切），
-  机制与 `bs proxy on` 一样依赖 rc 里的同名包装函数（§9.5）。
+  机制与 `startproxy` / `repo cd` 一样依赖 rc 里的同名包装函数（§9.5）。
 - 已存在同名目录但**不是** git 仓库 → 只 `skip` 并提示，**绝不覆盖**（AGENTS §8.1）。
   刻意不提供 `--force` 这类逃生舱：M1 曾留过一个同名旗标，但它从未接到任何分支上，
   等于给"能绕过护栏"的错觉——v0.1.0 之后已删除，要克隆请先自己腾空那个目录。
@@ -1361,7 +1362,7 @@ bs repo merge --to <主根> --from <副根>... [--depth N] [--dry-run]  # 多根
   （URL / `git@host:owner/repo.git` / `owner/repo` / 网页地址 / slug / 目录名 / 本地路径），
   与 `repo get` 保持同一套写法，用户不必把刚拿到的那条 URL 换成另一种形式。
 - **`repo cd` 的"切换目录"与 `repo get --cd`**（2026-10-20）：子进程改不了父 shell 的
-  cwd，所以和 `bs proxy on` 一样，靠 rc 受管块里的同名 `bs` 包装函数接管。
+  cwd，所以和 `startproxy` / `repo cd` 一样，靠 rc 受管块里的同名 `bs` 包装函数接管。
   包装函数只拦截 `bs repo cd <一个仓库>` 与 `bs repo get ... --cd`；前者把真二进制
   打印的路径 `cd` 过去，后者执行完 get 再切（只认带标记的那一行）。
   二进制与包装函数之间的协议刻意做窄：`--cd` 只在"真的该切换"时往 stdout 写**一行**
@@ -1568,7 +1569,7 @@ config keys          列出可用键路径（get/set 的拼写参考）
 config edit          用 $EDITOR 打开用户级配置（需要终端；退出后立刻校验）
 
 proxy  list | status | on | use [名字] | off
-proxy  env [--apply|--off] [--profile 名字] [--shell bash|zsh|fish|pwsh|cmd|dotenv|json]
+proxy  env [--off] [--profile 名字] [--shell bash|zsh|fish|pwsh|cmd|dotenv|json]
 proxy  exec [--profile P] -- <命令...>   在带代理的子进程里执行（`--` 之后原样传给子进程）
 proxy  test                分别测直连与走代理（**唯一会发真实网络请求的命令**）
 proxy  add                 新增 profile（默认只打印 YAML 片段，不写文件）
@@ -1991,7 +1992,7 @@ userinfo 换成 `***`）。文件日志（`<state>/logs/<时间>-<工具>.log`�
 | ADR-0004 | 首轮交付范围 | 只评审设计，不写实现代码 | 评审通过后进入 M0 |
 | ADR-0005 | **运行时安装策略** | **管理器优先**：runtime 一律委托版本管理器（Go→`g`，Node→`fnm`/`nvm`，Python→`uv`，Rust→`rustup`），`bs` 只装管理器、不自己下载解压切换 | 清单里 runtime 首选 `via: manager`；release 兜底默认 `enabled: false` |
 | ADR-0006 | **代码厚度** | 每个 Installer 是薄命令映射器（体量预算见 §7.3），通用纯逻辑下沉 `pkg/`（准入三条见 §4.1） | 取消 `internal/platform`、`internal/execx`，改由 `pkg/hostinfo`、`pkg/cmdx` 承担 |
-| ADR-0007 | **Shell 集成形态** | 采用"同名 shell 函数包装 + rc 受管块"实现 `bs proxy on` 当前 shell 立即生效；`bs shell install` 幂等写入并可自动升级；用户 shell 片段统一放 `<config>/shell/` 随 config 一起备份 | rc 里只有一行受管内容；换机器不再 copy 脚本 |
+| ADR-0007 | **Shell 集成形态** | 采用“同名 shell 函数 + rc 受管块”实现 `startproxy`/`stopproxy` 当前 shell 生效；`bs shell install` 幂等写入并可自动升级；用户 shell 片段统一放 `<config>/shell/` 随 config 一起备份 | rc 里只有一行受管内容；换机器不再 copy 脚本 |
 | ADR-0008 | 分发形态 | **只发 GitHub Release 二进制**（tar.gz/zip + checksums），不做 deb/rpm/brew/scoop/winget | goreleaser 配置大幅简化 |
 | ADR-0009 | 自更新校验 | 仅 sha256，不引入 cosign/sigstore | 少一层依赖与密钥管理 |
 | ADR-0010 | 工具状态权威源 | **实时探测为准** + 短期缓存（TTL 10 分钟，影响动作前强制重探）；`installed.yaml` 仅作审计 | 不会出现"记录说装了其实没有" |
@@ -2055,7 +2056,7 @@ userinfo 换成 `***`）。文件日志（`<state>/logs/<时间>-<工具>.log`�
 
 | # | 现象 | 修复 |
 |---|---|---|
-| 10 | `proxy.override_existing=false`（默认）时，`NetworkEnv()` 把 shell 里**已存在**的那组代理变量直接 `delete` 掉。`httpx` 把注入的 env 当权威（不再回退进程环境），于是**用户 shell 里明明配了代理，`bs` 自己下载却全部直连**——直连 github.com 的 release 资产既慢又常超时，而子进程（继承进程环境）却正常 | 改为"同一组变量用 shell 里那份值"（大小写一组，避免 curl 认小写、Go 认大写导致两边走不同代理）。修复后同一台机器上元数据请求从"20s 超时"变成 1.3s，两个 release 工具 9s 装完 |
+| 10 | 旧实现 `NetworkEnv()` 按 `proxy.auto_apply` / `override_existing` 从配置默认 profile 给 `bs` 自身网络注入代理，且 `bs proxy off` 负责关它；这使“新 shell 默认不走代理”与“bs 自己偷偷走代理”两套语义并存 | 删除 `NetworkEnv` 与 `proxy.auto_apply` / `proxy.override_existing`：`bs` 自身网络只继承当前进程环境变量，`startproxy`/`stopproxy` 同时控制 shell 与 bs 子进程；`bs proxy use` 只改默认 profile，`bs proxy on/off` 删除 |
 | 11 | `tools/common.yaml` 里 `g`/`lazygit`/`k9s` 都误写了 `strip_components: 1`，而这三个归档**没有**外层目录，结果把二进制本身剥没了（只有真下载才暴露） | 删掉这三处（uv/ripgrep/ruff 确实有外层目录，保留）；`archive` 解出 0 个文件时立即报"nothing left after stripping"，找不到 binary 时把归档顶层条目列出来 |
 | 12 | `make e2e` 不依赖 `build`，脚本用的是**过期的 `bin/bs`**——"测试通过/失败"都可能是上一版代码的结论 | `e2e: build`；脚本头部写明"自己不做构建"；PATH 收敛为沙箱 bin + `/usr/bin:/bin`（宿主已装的同名工具会让安装被跳过，e2e 就什么都验证不到），并在计划阶段就断言不是 skip |
 
@@ -2068,11 +2069,11 @@ M4 又补上了全局 `--timeout`（含 `timeouts.*` 配置与"取消时杀整�
 
 | # | 位置 | 现象 | 修复 |
 |---|---|---|---|
-| 13 | `pkg/hostinfo`（`detectShell`） | Windows 上按 `PSModulePath` 非空就判成 pwsh，可它是**机器级**变量、cmd 里也有。于是 cmd 里 `bs proxy env --apply` 输出 `$env:FOO = '...'`（cmd 根本执行不了），`bs shell install` 还会把受管块写进 PowerShell 的 profile | 改为看父进程名（`cmd.exe`/`powershell.exe`/`pwsh.exe`/Git Bash 的 `bash.exe`），拿不到才退回 `BS_SHELL`，最后才用环境变量兜底（§10） |
+| 13 | `pkg/hostinfo`（`detectShell`） | Windows 上按 `PSModulePath` 非空就判成 pwsh，可它是**机器级**变量、cmd 里也有。于是 cmd 里 `bs proxy env` 输出 `$env:FOO = '...'`（cmd 根本执行不了），`bs shell install` 还会把受管块写进 PowerShell 的 profile | 改为看父进程名（`cmd.exe`/`powershell.exe`/`pwsh.exe`/Git Bash 的 `bash.exe`），拿不到才退回 `BS_SHELL`，最后才用环境变量兜底（§10） |
 | 14 | `internal/shellsnip`（`DetectRCFile`） | Windows 上一律算作 `~/Documents/PowerShell/...`：Windows PowerShell 5.x 的 profile 其实在 `Documents\WindowsPowerShell`，而且"文档"被重定向（维护者机器是 `D:\我的文档`）时两者全错——受管块写进一个永远不会被加载的文件，代理开关自然"没反应" | 区分 `powershell`（5.x）与 `pwsh`（7+）；"文档"位置从注册表已知文件夹读取（仅当 `home` 就是当前登录用户的家目录，沙箱/测试退回 `<home>\Documents`，绝不写真实 profile） |
 | 15 | `tools/common.yaml` / 解压引擎 | `g`/`golang` 只声明了 `os: [linux, darwin]`，Windows 上装不了；即便加了 Windows 方法，zip 里是 `g.exe` 而清单写 `binary: g`，`FindBinary` 也找不到 | 给两者加 Windows 方法（`g{{version}}.windows-{{arch}}.zip` → `~/.g/bin`，`sha256sum.txt` 有对应行，实测 zip 只有 `g.exe` 一个条目）；`FindBinary` 在精确匹配失败后再试 `<name>.exe` |
-| 16 | `tools/snippets/pwsh/10-proxy.ps1` | 只有 `bs` 包装函数，没有 `startproxy`/`stopproxy`（POSIX 片段有）；`bs shell` 在 Windows PowerShell 5.x 上还去启动 `pwsh` | 补上两个函数与 `bsproxy`；`shellInvocation` 按 5.x/7+ 选 `powershell`/`pwsh`，dot-source 路径加引号（含空格的目录） |
-| 17 | `internal/cli/proxy.go`（`proxy env --off`） | `--off` 被实现成"apply=false 的渲染"：配置里有 `proxy.default_profile` 时，`ActiveName()` 又把它渲染出来，于是 `eval "$(bs proxy env --off)"` 之后代理仍在（真机复现：`--off` 输出的是 `$env:HTTP_PROXY = ...` 而不是清除语句） | 新增 `App.RenderProxyOff`（无条件 `proxyenv.RenderOff`），`--off` 不再走"展示当前生效代理"的路径 |
+| 16 | `tools/snippets/pwsh/10-proxy.ps1` | 只有 `bs` 包装函数，没有 `startproxy`/`stopproxy`（POSIX 片段有）；`bs shell` 在 Windows PowerShell 5.x 上还去启动 `pwsh` | 补上两个函数；`shellInvocation` 按 5.x/7+ 选 `powershell`/`pwsh`，dot-source 路径加引号（含空格的目录） |
+| 17 | `internal/cli/proxy.go`（`proxy env --off`） | `--off` 曾被实现成"apply=false 的渲染"，配置里有 `proxy.default_profile` 时会把设置语句再次渲染出来 | 保留无条件 `proxyenv.RenderOff` 路径；并删除已无意义的 `--apply` 模式 |
 | 18 | `tools/snippets/pwsh/*`、`internal/shellsnip`、`internal/app.ShellInit` | `bs shell install` 之后**每次开 PowerShell 都报 `Unexpected token '}'`**（行号落在片段里几个 `}` 上）。根因：Windows PowerShell 5.1 用 OEM 代码页（中文 Windows 936）解码原生命令输出，而 pwsh 受管块正是 `bs shell init pwsh \| Out-String \| Invoke-Expression`；UTF-8 中文注释被 936 解码后字节错位，会**吞掉行尾换行**，把下一行代码（`function bs {`、`if (...) {`）并进注释——`bs` 函数没定义、花括号不平衡，整份 profile 解析失败（`[Console]::OutputEncoding` 设成 936 可 100% 复现） | pwsh 家族渲染内容改为**只含 ASCII**：内置片段注释改英文（文件头写明原因），`Set.Render` 的来源行改用 `# --- name (origin) ---` 且来源路径过 `ToASCII`（配置目录本身可能带中文），`AutoProxyContent`/`CompletionContent` 的 pwsh 分支同样改英文，`ShellInit` 的渲染头按家族拆开；用户片段同样要求 ASCII（写进 docs/configuration.md）。回归测试 `TestPwshShellInitIsASCII` / `TestPwshGeneratedContentIsASCII` 机械地挡住"以后又写回中文" |
 
 `make lint`（golangci-lint，配置在 `.golangci.yml`：只保留真问题，关掉只影响风格的 `shadow`/`ST*`/`QF*`）

@@ -318,7 +318,7 @@ func TestShellInitHonorsAutoPathAndAutoProxy(t *testing.T) {
 		t.Errorf("auto_path=false 时不该出现 PATH 装配片段：\n%s", init.Content)
 	}
 	if !strings.Contains(init.Content, "99-auto-proxy") ||
-		!strings.Contains(init.Content, "proxy env --apply") {
+		!strings.Contains(init.Content, "proxy env --shell") {
 		t.Errorf("auto_proxy=true 时应当追加上自动应用片段：\n%s", init.Content)
 	}
 	// 头部要说明为什么少了片段，否则会被当成 bug。
@@ -349,8 +349,8 @@ func TestShellInitHonorsAutoPathAndAutoProxy(t *testing.T) {
 	// fish / pwsh 的自动应用语法必须各自正确（不能把 posix 语法塞给 fish）。
 	a.Cfg.Shell.AutoPath = true
 	for _, tc := range []struct{ shell, want string }{
-		{"fish", "command bs proxy env --apply --shell fish | source"},
-		{"pwsh", "proxy env --apply --shell pwsh | Out-String | Invoke-Expression"},
+		{"fish", "command bs proxy env --shell fish 2>/dev/null | source"},
+		{"pwsh", "proxy env --shell pwsh 2>$null | Out-String) | Invoke-Expression"},
 	} {
 		init, err := a.ShellInit(tc.shell)
 		if err != nil {
@@ -509,8 +509,16 @@ func TestRepoListOnMissingRootIsEmpty(t *testing.T) {
 	}
 }
 
-func TestProxyLifecycleThroughApp(t *testing.T) {
+func TestProxyUsePersistsDefaultAndRenders(t *testing.T) {
 	a, _ := newTestApp(t)
+	writeUserConfig(t, a, `version: 1
+proxy:
+  profiles:
+    local:
+      http_proxy: http://127.0.0.1:7890
+      https_proxy: http://127.0.0.1:7890
+      no_proxy: 127.0.0.1,localhost
+`)
 
 	res, err := a.ProxyUse(context.Background(), "local")
 	if err != nil {
@@ -519,34 +527,25 @@ func TestProxyLifecycleThroughApp(t *testing.T) {
 	if res.Name != "local" {
 		t.Errorf("Name = %q", res.Name)
 	}
-	text, err := a.RenderProxyEnv("", true, "bash")
+	text, err := a.RenderProxyEnv("", "bash")
 	if err != nil {
 		t.Fatalf("RenderProxyEnv: %v", err)
 	}
 	if !strings.Contains(text, "export HTTPS_PROXY='http://127.0.0.1:7890'") {
-		t.Errorf("apply output = %q", text)
+		t.Errorf("default proxy output = %q", text)
 	}
-
-	if err := a.ProxyOff(context.Background()); err != nil {
-		t.Fatalf("ProxyOff: %v", err)
-	}
-	text, err = a.RenderProxyEnv("", true, "bash")
+	// 默认 profile 写进配置文件；重新装载后仍然生效（不依赖 state / 当前 shell）。
+	loaded, err := config.Load(config.LoadOptions{Paths: a.Paths, ExplicitFile: a.Paths.ConfigFile()})
 	if err != nil {
-		t.Fatalf("RenderProxyEnv after off: %v", err)
+		t.Fatalf("reload config: %v", err)
 	}
-	if !strings.HasPrefix(text, "unset ") || !strings.Contains(text, "HTTPS_PROXY") {
-		t.Errorf("off output = %q", text)
+	if loaded.Config.Proxy.DefaultProfile != "local" {
+		t.Errorf("proxy.default_profile = %q, want local", loaded.Config.Proxy.DefaultProfile)
 	}
-
-	// off 会被持久化：重新构造 App（同一个 state 目录）仍然是关闭状态。
-	cfg := a.Cfg
-	reopened := New(a.Paths, cfg, nil, a.Platform, a.Log, io.Discard, io.Discard)
-	text, err = reopened.RenderProxyEnv("", true, "bash")
-	if err != nil {
-		t.Fatalf("RenderProxyEnv reopened: %v", err)
-	}
-	if !strings.HasPrefix(text, "unset ") || !strings.Contains(text, "HTTPS_PROXY") {
-		t.Errorf("off state did not survive reopen: %q", text)
+	// 没有默认 profile 时等价于“不设置代理”：输出清除语句。
+	a.Cfg.Proxy.DefaultProfile = ""
+	if text, err := a.RenderProxyEnv("", "bash"); err != nil || !strings.HasPrefix(text, "unset ") {
+		t.Errorf("RenderProxyEnv without default = %q, err=%v; want unset statements", text, err)
 	}
 }
 
@@ -554,6 +553,9 @@ func TestProxyUseUnknownProfile(t *testing.T) {
 	a, _ := newTestApp(t)
 	if _, err := a.ProxyUse(context.Background(), "nope"); err == nil {
 		t.Error("unknown profile should fail")
+	}
+	if _, err := a.ProxyUse(context.Background(), ""); err == nil {
+		t.Error("empty profile name should fail")
 	}
 }
 
@@ -563,9 +565,7 @@ func TestProxyStatusMasksCredentials(t *testing.T) {
 		HTTPProxy:  "http://user:pw@proxy.corp:8123",
 		HTTPSProxy: "http://user:pw@proxy.corp:8123",
 	}
-	if _, err := a.ProxyUse(context.Background(), "corp"); err != nil {
-		t.Fatalf("ProxyUse: %v", err)
-	}
+	a.Cfg.Proxy.DefaultProfile = "corp"
 	summary, err := a.ProxyStatus()
 	if err != nil {
 		t.Fatalf("ProxyStatus: %v", err)

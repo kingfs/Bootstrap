@@ -68,9 +68,10 @@ func (a *App) selfUpdateOptions(opt SelfUpdateOptions) selfupdate.Options {
 	}
 }
 
-// httpClient 造一个走当前网络环境的 HTTP 客户端（代理注入与其它下载一致）。
+// httpClient 造一个走当前网络环境的 HTTP 客户端：env 传 nil，直接继承进程环境
+// （当前 shell 里 startproxy 导出的 HTTP(S)_PROXY 对它生效）。
 func (a *App) httpClient() *httpx.Client {
-	c := httpx.New(httpx.DefaultTimeout, a.NetworkEnv())
+	c := httpx.New(httpx.DefaultTimeout, nil)
 	c.DownloadTimeout = withDefault(a.timeouts().Download, httpx.DefaultDownloadTimeout)
 	ghrelease.AttachToken(c, GitHubToken())
 	return c

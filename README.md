@@ -74,12 +74,12 @@ bs init --no-tools --yes        # 只做准备（配置/仓库根/受管块）�
 
 ```sh
 bs config init                  # 生成默认配置（含本地/公司代理 profile 示例）
-bs shell install                # 在 rc 里装受管块：代理立即生效 + PATH 装配
+bs shell install                # 在 rc 里装受管块：startproxy/stopproxy、repo cd + PATH 装配
 bs completion install           # 让 bs 自己的补全在新 shell 生效（复用同一个受管块）
 bs doctor                       # 看看环境还缺什么
 bs doctor --fix                 # 缺什么顺手补上（配置 / 仓库根 / 受管块；--dry-run 可先看）
 
-bs proxy use local              # 启用代理（当前 shell 立即生效）
+bs proxy use local              # 设置默认代理 profile（持久化；当前终端生效用 startproxy）
 bs repo get kingfs/Bootstrap    # 克隆或更新到 ~/src/github.com/kingfs/Bootstrap
 bs mirror get kingfs/Bootstrap  # bare mirror 到 <mirror.root>/github.com/kingfs/Bootstrap.git（默认 /data/repos）
 
@@ -129,7 +129,7 @@ bs self-update                  # 把 bs 自己更新到最新发布版（sha256
 | `bs repo root` | 打印仓库根目录及其来源 |
 
 `repo cd` 与 `repo get --cd` 能"改当前目录"，靠的是 rc 受管块里与二进制同名的包装函数：
-子进程改不了父 shell 的当前目录（和 `bs proxy on` 改不了父 shell 的环境变量是同一件事）。
+子进程改不了父 shell 的当前目录（和 `startproxy` 改不了父 shell 的环境变量是同一件事）。
 装了受管块后新开的 shell 自动具备这个能力；当前 shell 需要重新 `source` 一下 rc
 （或执行 `bs shell install` 后重开）。没装受管块时 `repo cd` 仍只打印路径并提示，
 `repo get --cd` 会把目标目录写在 stderr 上，克隆/更新本身照常完成。
@@ -235,26 +235,37 @@ LFS 对象存放在 `<mirror>/lfs/objects/`，同步用 `git lfs fetch --all ori
 - `--dry-run` 只做本地只读检查：**不联网**、不移动/删除、不写索引；真正执行前会要求确认，
   非交互环境需要 `--yes`。有跳过/冲突/失败时退出码为 3。
 
-### 代理（`bs proxy`）
+### 代理（`bs proxy` 与 shell 函数）
+
+两层语义，别混：
+
+- **默认 profile**：`bs proxy use <name>` 持久化到配置；它只决定“以后 startproxy 用哪个”，不修改当前 shell。
+- **当前 shell**：只有 shell 函数 `startproxy` / `stopproxy` 会改当前终端的 `HTTP(S)_PROXY`。
+  `bs` 自己发起的网络操作（repo get、下载、安装等）只继承当前进程环境变量，不再偷偷读默认 profile。
 
 | 命令 | 说明 |
 | --- | --- |
-| `bs proxy list` | 列出所有 profile（`*` 标记当前生效项） |
-| `bs proxy status` | 当前代理来源、地址（凭据脱敏）；`-v` 才附上 shell 里已有的代理变量 |
-| `bs proxy use <name>` / `bs proxy on <name>` | 激活 profile，并让当前 shell 立即生效（装了 shell 受管块时自动完成） |
-| `bs proxy off` | 关闭代理（状态被记住，不再回退到环境变量） |
-| `bs proxy env [--apply] [--off] [--profile P] [--shell S]` | 输出 shell 语句供 `eval`；`--off` 无条件输出清除语句（不管配置里有没有默认 profile） |
-| `bs proxy exec -- <cmd>` | 在带代理的子进程里执行命令（不需要 rc 集成） |
+| `bs proxy list` | 列出所有 profile（`*` 标记默认 profile） |
+| `bs proxy status` | 默认 profile / 环境变量来源、地址（凭据脱敏）；`-v` 才附上 shell 里已有的代理变量 |
+| `bs proxy use <name>` | 设置默认 profile（持久化）；不直接修改当前 shell |
+| `bs proxy env [--profile P] [--off] [--shell S]` | 底层渲染：输出设置/清除代理变量的 shell 语句供 `eval`；默认取 `proxy.default_profile` |
+| `bs proxy exec [--profile P] -- <cmd>` | 在带代理的子进程里执行命令（不依赖 rc；省略 `--profile` 用默认 profile，都没有则继承环境变量） |
 | `bs proxy test [url]` | 分别测试直连与走代理的连通性（"直连"不读环境里的代理变量，两行都会标出实际打到哪儿） |
-| `bs proxy add <name> --http ... [--write]` | 新增 profile（默认只打印可直接粘贴的 YAML 片段） |
+| `bs proxy add <name> --http ...` | 新增 profile（默认写入配置；`--dry-run` 只打印片段） |
+| `startproxy [profile]` | 当前 shell 应用默认 profile；带参数只在本 shell 临时使用指定 profile（不改默认） |
+| `stopproxy` | 清除当前 shell 的代理变量（不改默认 profile） |
 
-代理 profile 定义在配置文件里，`bs` 自己发起的网络操作会自动带上它：
+> 子进程无法修改父 shell 的环境变量，所以“当前 shell 生效”只由 shell 函数完成：
+> `bs shell install` 把 `startproxy` / `stopproxy` 写进 rc。新开的 shell 默认不注入代理，
+> 除非显式执行 `startproxy`（或打开 `shell.auto_proxy`）。不想动 rc 就用
+> `bs proxy exec -- <cmd>`、`bs shell [--profile P]`，或手动 `eval "$(bs proxy env)"`。
+
+代理 profile 定义在配置文件里；`proxy.default_profile` 只表示“默认选哪个档案”。
+`bs` 自己是否走代理取决于当前 shell 有没有代理环境变量：
 
 ```yaml
 proxy:
-  default_profile: local          # 可选：不设置则默认不使用代理
-  auto_apply: true                # bs 发起的下载/克隆自动走代理
-  override_existing: false        # 不覆盖你已手工设置的代理变量
+  default_profile: local          # 可选：bs proxy use <名字> 会改它
   profiles:
     local:
       http_proxy: http://127.0.0.1:7890
@@ -266,34 +277,30 @@ proxy:
       no_proxy: 127.0.0.1,localhost,.example.com,.example.cn
 ```
 
-> 子进程无法修改父 shell 的环境变量，所以"当前 shell 立即生效"依赖 `bs shell install`
-> 装下的同名包装函数：它拦截 `bs proxy on|off|use`，执行完真二进制后再
-> `eval "$(bs proxy env --apply)"`。没装受管块时 `bs proxy` 只改状态，并在 stderr 提醒一句。
-> 不想动 rc 就用 `bs proxy exec -- <cmd>`、`bs shell [--profile P]`，或手动
-> `eval "$(bs proxy env --apply)"`。
->
-> 同一份片段里还有 `startproxy [profile]` 与 `stopproxy` 两个函数——习惯在 rc 里手敲函数的人
-> 可以直接用，它们等价于 `bs proxy on/off` 加注入（PowerShell 片段里也有同名函数）。
+日常切换：
 
-#### Windows：一条命令开关代理
+```sh
+bs proxy use local   # 改默认档案（持久）
+startproxy           # 把默认档案应用到当前终端
+startproxy corp      # 只在本终端临时用 corp（默认不变）
+stopproxy            # 清掉本终端的代理变量
+```
 
-`bs proxy on|off` 只改 bs 自己的状态；让**当前窗口**立即生效要靠 shell 侧那层壳。
-Windows 上 bs 会按**父进程名**自动判断你在 cmd 还是 PowerShell（`powershell.exe` 与
-`pwsh.exe` 也分得开），因此给出的语法与 rc 路径都是对的那一份：
+#### Windows
 
-- **PowerShell（5.x / 7+）**：`bs shell install` 一次即可。之后 `bs proxy on` / `bs proxy off`
-  直接改当前会话的 `$env:HTTP(S)_PROXY`；也可以敲 `startproxy [profile]` / `stopproxy`。
-  受管块写到哪个 profile 是按宿主判定的——Windows PowerShell 5.x 用
-  `<文档>\WindowsPowerShell\...`，pwsh 7+ 用 `<文档>\PowerShell\...`；
-  "文档"被 OneDrive/用户重定向到别的盘（如 `D:\我的文档`）时也认得出。
-- **cmd.exe**：没有 rc 文件，装不了包装函数。两种等价做法：
-  - 让**当前窗口**应用现有状态（`bs proxy on/off` 自己会把这行打在 stderr 上）：
-    ```
-    for /f "delims=" %i in ('bs proxy env --apply --shell cmd') do @%i
-    ```
-    写进 `.cmd` 文件时把 `%i` 改成 `%%i`；`bs proxy env --apply --shell cmd` 输出的就是
-    一串 `set "K=V"`。
-  - 只给一条命令加代理：`bs proxy exec -- <命令>`（不需要任何 shell 集成）。
+`bs shell install` 一次即可把 `startproxy` / `stopproxy` 装进 PowerShell profile；
+之后直接用这两个函数。受管块写到哪个 profile 按宿主 shell 判定——Windows PowerShell 5.x 用
+`<文档>\WindowsPowerShell\...`，pwsh 7+ 用 `<文档>\PowerShell\...`；
+"文档"被 OneDrive/用户重定向到别的盘（如 `D:\我的文档`）时也认得出。
+
+cmd.exe 没有 rc 文件，装不了函数。让**当前窗口**应用默认 profile 用：
+
+```
+for /f "delims=" %i in ('bs proxy env --shell cmd') do @%i
+```
+
+写进 `.cmd` 文件时把 `%i` 改成 `%%i`；清除则把命令换成 `bs proxy env --off --shell cmd`。
+只给一条命令加代理仍可用 `bs proxy exec -- <命令>`（不需要任何 shell 集成）。
 
 ### shell（`bs shell`）
 

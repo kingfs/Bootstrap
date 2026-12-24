@@ -202,7 +202,7 @@ func (a *App) Doctor(ctx context.Context) []Check {
 		add(Check{Name: "proxy", Status: StatusFail, Detail: err.Error()})
 	case summary.Source == "none":
 		add(Check{Name: "proxy", Status: StatusSkip, Detail: "未启用代理",
-			Hint: "如在国内网络环境，可运行 `bs proxy use <profile>`；连通性用 `bs proxy test` 验证"})
+			Hint: "如在国内网络环境，可先 `bs proxy use <profile>` 再 `startproxy`；连通性用 `bs proxy test` 验证"})
 	default:
 		detail := fmt.Sprintf("%s (%s)", firstNonEmpty(summary.Active, summary.Source), summary.Detail)
 		if summary.HTTPSProxy != "" {

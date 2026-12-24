@@ -45,7 +45,6 @@ var envBindings = map[string][]string{
 	"repo.clone.protocol":   {"BS_REPO_CLONE_PROTOCOL"},
 	"repo.pull.strategy":    {"BS_REPO_PULL_STRATEGY"},
 	"proxy.default_profile": {"BS_PROXY_PROFILE", "BS_PROXY_DEFAULT_PROFILE"},
-	"proxy.auto_apply":      {"BS_PROXY_AUTO_APPLY"},
 	"tool.default_profile":  {"BS_TOOL_PROFILE"},
 	"tool.manifest.builtin": {"BS_MANIFEST_BUILTIN"},
 	"shell.snippets_dir":    {"BS_SHELL_SNIPPETS_DIR"},

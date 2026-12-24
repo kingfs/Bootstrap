@@ -1,4 +1,4 @@
-// Package state 持久化跨命令共享的状态：当前活跃的代理 profile、安装记录等。
+// Package state 持久化跨命令共享的状态：安装记录等。
 //
 // 设计要点（docs/design.md §7.4、ADR-0010）：
 //   - 状态文件**不是**事实来源，实时探测才是；这里只存"用户的选择"与审计信息。
@@ -19,23 +19,7 @@ import (
 // State 是状态文件的根结构。
 type State struct {
 	Version   int               `yaml:"version"`
-	Proxy     ProxyState        `yaml:"proxy"`
 	Installed map[string]Record `yaml:"installed,omitempty"`
-}
-
-// 代理模式：auto 跟随配置默认值，on 使用 Active，off 明确关闭（且不再回退到环境变量）。
-const (
-	ProxyModeAuto = "auto"
-	ProxyModeOn   = "on"
-	ProxyModeOff  = "off"
-)
-
-// ProxyState 记录代理相关的用户选择。
-type ProxyState struct {
-	// Mode 是显式模式：auto|on|off（缺省视为 auto）。
-	Mode string `yaml:"mode,omitempty"`
-	// Active 是 on 模式下使用的 profile 名。
-	Active string `yaml:"active,omitempty"`
 }
 
 // Record 是一次成功安装的审计记录。
@@ -111,52 +95,6 @@ func (s *Store) Save(st *State) (bool, error) {
 	}
 	header := "# 本文件由 bs 自动维护，请勿手工编辑（除排障外）\n"
 	return fsx.WriteFileIfChanged(s.path, append([]byte(header), data...), 0o644)
-}
-
-// SetActiveProfile 激活一个 profile；name 为空表示显式关闭代理（mode=off）。
-//
-// 返回是否发生变化——内容不变时不写盘，保证重复执行零副作用。
-func (s *Store) SetActiveProfile(name string) (bool, error) {
-	mode := ProxyModeOn
-	if name == "" {
-		mode = ProxyModeOff
-	}
-	return s.SetProxyMode(mode, name)
-}
-
-// SetProxyMode 显式设置代理模式。
-func (s *Store) SetProxyMode(mode, active string) (bool, error) {
-	st, err := s.Load()
-	if err != nil {
-		return false, err
-	}
-	if st.Proxy.Mode == mode && st.Proxy.Active == active {
-		return false, nil
-	}
-	st.Proxy.Mode = mode
-	st.Proxy.Active = active
-	return s.Save(st)
-}
-
-// ProxyMode 返回当前代理模式（缺省 auto）。
-func (s *Store) ProxyMode() (string, error) {
-	st, err := s.Load()
-	if err != nil {
-		return "", err
-	}
-	if st.Proxy.Mode == "" {
-		return ProxyModeAuto, nil
-	}
-	return st.Proxy.Mode, nil
-}
-
-// ActiveProfile 返回当前活跃的代理 profile 名（可能为空）。
-func (s *Store) ActiveProfile() (string, error) {
-	st, err := s.Load()
-	if err != nil {
-		return "", err
-	}
-	return st.Proxy.Active, nil
 }
 
 // RecordInstall 记录一次成功安装。

@@ -107,17 +107,7 @@ func (a *App) secrets() []string {
 
 // ProxyService 返回代理服务（每次构造，成本可忽略）。
 func (a *App) ProxyService() *proxy.Service {
-	return proxy.NewService(a.Cfg, a.Store)
-}
-
-// NetworkEnv 返回应注入网络类子进程的代理环境变量。
-func (a *App) NetworkEnv() map[string]string {
-	env, err := a.ProxyService().NetworkEnv()
-	if err != nil {
-		a.Log.Warn("resolve proxy env", "err", err)
-		return nil
-	}
-	return env
+	return proxy.NewService(a.Cfg)
 }
 
 // mergeMaps 合并 map，后者覆盖前者（不修改入参）。

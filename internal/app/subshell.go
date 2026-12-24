@@ -28,11 +28,7 @@ func (a *App) runInteractiveShell(ctx context.Context, shell, script string) (in
 	exe, args := shellInvocation(shell, rcFile)
 	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, a.Out, a.Err
-	netEnv := a.NetworkEnv()
 	cmd.Env = os.Environ()
-	for k, v := range netEnv {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
 		if asExitError(err, &exitErr) {

@@ -195,10 +195,9 @@ func TestProxyCommandsAndShellRendering(t *testing.T) {
 		t.Fatalf("proxy list: exit = %d, out = %s", code, out)
 	}
 
-	// 显式 --shell bash：`--apply` 单独用时按"当前 shell"渲染，而"当前 shell"
-	// 在 CI 的 Windows 机器上是 pwsh（`$env:HTTPS_PROXY = …`）。这里要断言的是
-	// bash 的渲染形式，就不该把结果交给宿主环境决定。
-	code, out, _ = run(t, rt, "proxy", "env", "--apply", "--shell", "bash")
+	// 显式 --shell bash：渲染默认 profile；这里要断言 bash 的渲染形式，
+	// 就不该把结果交给宿主环境决定。
+	code, out, _ = run(t, rt, "proxy", "env", "--shell", "bash")
 	if code != ExitOK || !strings.Contains(out, "export HTTPS_PROXY='http://127.0.0.1:7890'") {
 		t.Fatalf("proxy env: exit = %d, out = %s", code, out)
 	}
@@ -224,6 +223,10 @@ func TestProxyCommandsAndShellRendering(t *testing.T) {
 	if code != ExitOK || !strings.Contains(out, "corp") {
 		t.Fatalf("proxy use: exit = %d, out = %s", code, out)
 	}
+	code, out, _ = run(t, rt, "proxy", "env", "--shell", "bash")
+	if code != ExitOK || !strings.Contains(out, "HTTPS_PROXY='http://user:pw@proxy.corp:8123'") {
+		t.Fatalf("proxy use 后的默认 profile 应变为 corp：exit = %d, out = %s", code, out)
+	}
 	code, out, _ = run(t, rt, "proxy", "status")
 	if code != ExitOK {
 		t.Fatalf("status exit = %d", code)
@@ -235,44 +238,36 @@ func TestProxyCommandsAndShellRendering(t *testing.T) {
 		t.Errorf("expected masked proxy in status:\n%s", out)
 	}
 
-	code, out, _ = run(t, rt, "proxy", "off")
-	if code != ExitOK || !strings.Contains(out, "停用") {
-		t.Fatalf("off: exit = %d, out = %s", code, out)
-	}
-	// 同上：断言 POSIX 的取消形式（`unset …`）就给 --shell bash。
-	code, out, _ = run(t, rt, "proxy", "env", "--apply", "--shell", "bash")
+	// 清除当前 shell 的环境变量由底层渲染命令负责；它必须无条件输出清除语句。
+	code, out, _ = run(t, rt, "proxy", "env", "--off", "--shell", "bash")
 	if code != ExitOK || !strings.HasPrefix(out, "unset ") {
 		t.Fatalf("off env: exit = %d, out = %s", code, out)
 	}
 }
 
-// TestProxyUseOutputStaysOneLineAndHookAware：装了包装函数（BS_SHELL_HOOK=1）时
-// 只留一行结果，不再重复教用户"当前 shell 怎么生效"；没装时才在 stderr 给一条提示。
-func TestProxyUseOutputStaysOneLineAndHookAware(t *testing.T) {
+// TestProxyUseOutputStaysOneLine：`use` 只改默认 profile，输出一行；
+// 它不再假装改当前 shell，因此也不需要 shell hook 提示。
+func TestProxyUseOutputStaysOneLine(t *testing.T) {
 	rt, _, _, root := sandbox(t)
 	writeConfig(t, root, proxyConfig)
 
-	t.Setenv("BS_SHELL_HOOK", "1")
 	code, out, errOut := run(t, rt, "proxy", "use", "corp")
 	if code != ExitOK {
 		t.Fatalf("exit = %d, stderr = %s", code, errOut)
 	}
-	if strings.TrimSpace(out) != "代理 profile 已激活：corp" {
-		t.Errorf("装了包装函数时 stdout 只应有一行，得到 %q", out)
+	if strings.TrimSpace(out) != "默认代理 profile 已设为：corp（当前终端生效请运行 startproxy）" {
+		t.Errorf("stdout 只应有一行结果，得到 %q", out)
 	}
 	if errOut != "" {
-		t.Errorf("装了包装函数时不该有提示，stderr = %q", errOut)
+		t.Errorf("stderr 应为空，得到 %q", errOut)
 	}
 
-	// 没装包装函数：机制上当前 shell 不会变，必须给一句"怎么做"的提示；放 stderr，
-	// 这样 `out=$(bs proxy use x)` 拿到的仍是干净的一行。
-	t.Setenv("BS_SHELL_HOOK", "")
-	code, out, errOut = run(t, rt, "proxy", "off")
-	if code != ExitOK || strings.TrimSpace(out) != "代理已停用" {
-		t.Fatalf("off: exit = %d, out = %q", code, out)
-	}
-	if !strings.Contains(errOut, "bs shell install") {
-		t.Errorf("没装包装函数时应当在 stderr 提示 bs shell install，得到 %q", errOut)
+	// `on` / `off` 已删除，避免与 use / startproxy / stopproxy 重叠。
+	for _, args := range [][]string{{"proxy", "on"}, {"proxy", "off"}, {"proxy", "use"}} {
+		code, _, _ := run(t, rt, args...)
+		if code != ExitUsage {
+			t.Errorf("%v: exit = %d, want usage error %d", args, code, ExitUsage)
+		}
 	}
 }
 
@@ -598,7 +593,7 @@ func TestShellStartupSurvivesBrokenConfig(t *testing.T) {
 	if code != ExitOK {
 		t.Errorf("env path must survive a broken config, exit = %d", code)
 	}
-	code, _, _ = run(t, rt, "proxy", "env", "--apply")
+	code, _, _ = run(t, rt, "proxy", "env")
 	if code != ExitOK {
 		t.Errorf("proxy env must survive a broken config, exit = %d", code)
 	}
@@ -1042,27 +1037,7 @@ func hostRCFile(root string) string {
 	return filepath.Join(home, ".bashrc")
 }
 
-// TestShellHookHint：cmd 没有 eval/包装函数，"怎么让当前窗口生效"必须给出
-// 真正能在 cmd 里跑的一行；其它 shell 仍走 bs shell install 的提示。
-func TestShellHookHint(t *testing.T) {
-	cmd := shellHookHint("cmd")
-	if !strings.Contains(cmd, "cmd.exe") {
-		t.Errorf("cmd 提示应当点明 shell：%q", cmd)
-	}
-	if !strings.Contains(cmd, CmdProxyApplyLine) {
-		t.Errorf("cmd 提示里缺少可执行的一行：%q", cmd)
-	}
-	if !strings.Contains(CmdProxyApplyLine, "--shell cmd") {
-		t.Errorf("cmd 一行命令必须显式指定 --shell cmd：%q", CmdProxyApplyLine)
-	}
-	if strings.Contains(shellHookHint("bash"), "for /f") {
-		t.Error("非 cmd 的提示里不该出现 cmd 语法")
-	}
-}
-
-// TestProxyEnvOffAlwaysClears：`--off` 是无条件清空。配置里只要有
-// proxy.default_profile，旧实现会走"展示当前生效代理"的分支，又渲染出一串
-// `$env:HTTP_PROXY = ...`——用户看到的是"加了 --off 代理还在"。
+// TestProxyEnvOffAlwaysClears：`--off` 是无条件清空，不能被 default_profile 再渲染成设置语句。
 func TestProxyEnvOffAlwaysClears(t *testing.T) {
 	rt, _, _, root := sandbox(t)
 	writeConfig(t, root, proxyConfig)

@@ -2,11 +2,13 @@
 #
 # 子进程无法修改父 shell 的环境变量，也无法修改父 shell 的当前目录（POSIX 硬约束），
 # 所以这里用一个与二进制同名的 shell 函数做中转——nvm / direnv / zoxide / conda
-# 都是同样的做法。只拦截下面几条，其余子命令原样直通真二进制：
+# 都是同样的做法。只拦截下面两条目录切换命令，其余子命令原样直通真二进制：
 #
-#   proxy on|off|use   执行完真二进制后 eval 它输出的环境变量
 #   repo cd <repo>     把真二进制输出的路径 cd 过去
 #   repo get ... --cd  执行完 get 后切到它输出的路径（认带专用标记的那一行）
+#
+# 代理只由下面两个用户函数 startproxy / stopproxy 管当前 shell；
+# `bs proxy use` 只改默认配置，不假装能改父 shell。
 #
 # BS_SHELL_HOOK=1 只作用于被拦截的这一次调用：真二进制据此知道"stdout 会被 shell
 # 函数消费"，于是 `repo get --cd` 把表格改写到 stderr，stdout 只留"标记+目标路径"
@@ -14,10 +16,6 @@
 
 bs() {
   case "${1:-}.${2:-}" in
-    proxy.on|proxy.off|proxy.use)
-      BS_SHELL_HOOK=1 command bs "$@" || return $?
-      eval "$(command bs proxy env --apply --shell "${BS_SHELL:-bash}")"
-      ;;
     repo.cd)
       # 只在 `bs repo cd <一个仓库>` 时接管；--help 之类保持真二进制的行为。
       if [ "$#" -eq 3 ] && [ "${3#-}" = "${3}" ]; then
@@ -65,10 +63,20 @@ bs() {
   esac
 }
 
-# 两个通用包装：`bs proxy on|off` 之后把结果应用进当前 shell。
-# startproxy 可以带 profile 名（不带就用配置里的 default_profile）。
+# startproxy 把代理应用到当前 shell：不带参数用配置里的默认 profile，
+# 带参数只在本 shell 临时使用指定 profile（不改默认选择）。
 # 公司/个人专属的别名（例如把某个内网 profile 包成自己的函数）请放**用户片段**——
 # <config>/shell/posix/10-proxy.sh 同名会整体覆盖本文件，不必改仓库里的这份。
-startproxy() { command bs proxy on "$@" >/dev/null 2>&1 && eval "$(command bs proxy env --apply --shell "${BS_SHELL:-bash}")"; }
-stopproxy()  { command bs proxy off      >/dev/null 2>&1 && eval "$(command bs proxy env --apply --shell "${BS_SHELL:-bash}")"; }
-bsproxy()    { eval "$(command bs proxy env "$@")"; }
+startproxy() {
+  if [ "$#" -gt 1 ]; then
+    printf '用法：startproxy [profile]\n' >&2
+    return 2
+  fi
+  if [ "$#" -eq 1 ]; then
+    _bs_proxy_out=$(command bs proxy env --profile "$1" --shell "${BS_SHELL:-bash}") || return $?
+  else
+    _bs_proxy_out=$(command bs proxy env --shell "${BS_SHELL:-bash}") || return $?
+  fi
+  eval "${_bs_proxy_out}"
+}
+stopproxy() { eval "$(command bs proxy env --off --shell "${BS_SHELL:-bash}")"; }

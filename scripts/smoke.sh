@@ -112,7 +112,6 @@ repo:
   root: ~/src
 proxy:
   default_profile: local
-  auto_apply: true
   profiles:
     local:
       http_proxy: http://127.0.0.1:7890
@@ -135,26 +134,23 @@ assert_contains "proxy list 列出 corp" "corp" "$out"
 out="$("$BIN" proxy status)"
 assert_contains "默认 profile 生效" "config profile local" "$out"
 out="$("$BIN" proxy use corp 2>"$WORK/proxy-use.err")"
-assert_eq "切换 profile 只输出一行" "代理 profile 已激活：corp" "$out"
-assert_contains "没装包装函数时在 stderr 提示" "bs shell install" "$(cat "$WORK/proxy-use.err")"
+assert_eq "设置默认 profile 只输出一行" "默认代理 profile 已设为：corp（当前终端生效请运行 startproxy）" "$out"
+assert_eq "use 不再打印 shell hook 提示" "" "$(cat "$WORK/proxy-use.err")"
 # shell 里已有的代理变量默认不罗列（看着像噪音），-v 才展开。
 out="$(HTTP_PROXY=http://smoke-shell.invalid:1 "$BIN" proxy status)"
 assert_not_contains "status 默认不列 shell 里的代理变量" "当前 shell 已存在的代理变量" "$out"
 out="$(HTTP_PROXY=http://smoke-shell.invalid:1 "$BIN" proxy status -v)"
 assert_contains "status -v 才列 shell 里的代理变量" "http://smoke-shell.invalid:1" "$out"
-out="$("$BIN" proxy env --apply)"
-assert_contains "env --apply 输出 export" "export HTTP_PROXY='http://proxy.example.com:8123'" "$out"
-out="$("$BIN" proxy env --apply)"
-assert_contains "env --apply 同时输出小写变量" "export http_proxy=" "$out"
+out="$("$BIN" proxy env)"
+assert_contains "env 输出 export" "export HTTP_PROXY='http://proxy.example.com:8123'" "$out"
+out="$("$BIN" proxy env)"
+assert_contains "env 同时输出小写变量" "export http_proxy=" "$out"
 out="$("$BIN" proxy status)"
 "$BIN" proxy use secret >/dev/null 2>&1
 assert_contains "凭据被脱敏" "***@proxy.example:8080" "$("$BIN" proxy status)"
 assert_not_contains "凭据未泄漏" "user:pw" "$out"
-"$BIN" proxy off >/dev/null 2>&1
-out="$("$BIN" proxy env --apply)"
-assert_contains "off 后输出清除语句" "unset HTTP_PROXY" "$out"
-out="$("$BIN" proxy status)"
-assert_contains "off 状态可见" "已被显式关闭" "$out"
+out="$("$BIN" proxy env --off)"
+assert_contains "off 输出清除语句" "unset HTTP_PROXY" "$out"
 out="$("$BIN" proxy env --shell fish --profile local)"
 assert_contains "fish 渲染" "set -gx HTTP_PROXY" "$out"
 out="$("$BIN" proxy env --shell json --profile local)"
@@ -175,6 +171,14 @@ assert_contains "包装函数只对被拦截的调用置位 hook" "BS_SHELL_HOOK
 assert_contains "shell init 含 startproxy" "startproxy()" "$out"
 out="$("$BIN" shell init bash)"
 assert_contains "shell init 含 stopproxy" "stopproxy()" "$out"
+assert_contains "startproxy 调底层 env 渲染" "command bs proxy env" "$out"
+assert_not_contains "shell init 不再拦截代理命令" "proxy.on" "$out"
+out="$(PATH="$(dirname "$BIN"):$PATH" bash -c 'eval "$(bs shell init bash)" >/dev/null; startproxy; printf "%s" "${HTTPS_PROXY:-}"')"
+assert_contains "startproxy 实际导出默认 profile" "proxy.example:8080" "$out"
+out="$(PATH="$(dirname "$BIN"):$PATH" bash -c 'eval "$(bs shell init bash)" >/dev/null; export HTTPS_PROXY=leak; stopproxy; printf "%s" "${HTTPS_PROXY:-}"')"
+assert_eq "stopproxy 实际清除当前 shell 变量" "" "$out"
+out="$(PATH="$(dirname "$BIN"):$PATH" bash -c 'eval "$(bs shell init bash)" >/dev/null; startproxy corp; printf "%s" "${HTTPS_PROXY:-}"')"
+assert_contains "startproxy <profile> 临时指定 profile" "proxy.example.com:8123" "$out"
 "$BIN" shell install --shell bash --rc "$WORK/home/.bashrc" >/dev/null
 out="$(cat "$WORK/home/.bashrc")"
 assert_contains "受管块起始标记" "# >>> bootstrap (managed by 'bs shell install') >>>" "$out"

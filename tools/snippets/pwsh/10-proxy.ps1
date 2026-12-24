@@ -65,54 +65,33 @@ function bs {
         }
     }
 
-    # proxy on|off|use: after the real binary returns, eval the env vars it printed.
-    if ($args.Count -ge 2 -and $args[0] -eq 'proxy' -and @('on', 'off', 'use') -contains $args[1]) {
-        $hookWasSet = Test-Path Env:BS_SHELL_HOOK
-        $env:BS_SHELL_HOOK = '1'
-        & $exe @args
-        $code = $LASTEXITCODE
-        if (-not $hookWasSet) { Remove-Item Env:BS_SHELL_HOOK -ErrorAction SilentlyContinue }
-        if ($code -ne 0) { return }
-        & $exe proxy env --apply --shell pwsh | Out-String | Invoke-Expression
-        return
-    }
-
     & $exe @args
 }
 
-# Two generic wrappers: apply the result of `bs proxy on|off` to the current shell.
-# startproxy accepts an optional profile name (default_profile otherwise).
+# Proxy helpers for the current shell only.
+# startproxy applies proxy.default_profile; with a profile name it uses that
+# profile just for this shell (the persistent default is unchanged).
 # Company/personal aliases belong in YOUR snippets: <config>/shell/pwsh/10-proxy.ps1
 # with the same name fully overrides this file.
 function startproxy {
     $exe = (Get-Command bs -CommandType Application -ErrorAction SilentlyContinue).Source
     if (-not $exe) { Write-Error 'bs not found'; return }
-    # Set the hook like the bs wrapper does: the real binary then knows its stdout
-    # will be consumed and no longer hints "bs shell install" (this function only
-    # exists after it was installed).
-    $hookWasSet = Test-Path Env:BS_SHELL_HOOK
-    $env:BS_SHELL_HOOK = '1'
-    & $exe proxy on @args | Out-Null
+    if ($args.Count -gt 1) { Write-Error 'Usage: startproxy [profile]'; return }
+    if ($args.Count -eq 1) {
+        $out = & $exe proxy env --profile $args[0] --shell pwsh
+    } else {
+        $out = & $exe proxy env --shell pwsh
+    }
     $code = $LASTEXITCODE
-    if (-not $hookWasSet) { Remove-Item Env:BS_SHELL_HOOK -ErrorAction SilentlyContinue }
     if ($code -ne 0) { return }
-    (& $exe proxy env --apply --shell pwsh | Out-String) | Invoke-Expression
+    ($out | Out-String) | Invoke-Expression
 }
 
 function stopproxy {
     $exe = (Get-Command bs -CommandType Application -ErrorAction SilentlyContinue).Source
     if (-not $exe) { Write-Error 'bs not found'; return }
-    $hookWasSet = Test-Path Env:BS_SHELL_HOOK
-    $env:BS_SHELL_HOOK = '1'
-    & $exe proxy off | Out-Null
+    $out = & $exe proxy env --off --shell pwsh
     $code = $LASTEXITCODE
-    if (-not $hookWasSet) { Remove-Item Env:BS_SHELL_HOOK -ErrorAction SilentlyContinue }
     if ($code -ne 0) { return }
-    (& $exe proxy env --apply --shell pwsh | Out-String) | Invoke-Expression
-}
-
-function bsproxy {
-    $exe = (Get-Command bs -CommandType Application -ErrorAction SilentlyContinue).Source
-    if (-not $exe) { Write-Error 'bs not found'; return }
-    (& $exe proxy env @args | Out-String) | Invoke-Expression
+    ($out | Out-String) | Invoke-Expression
 }

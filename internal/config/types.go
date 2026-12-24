@@ -195,10 +195,10 @@ type SyncConfig struct {
 
 // ProxyConfig 是代理 profile 集合（需求 5、6）。
 type ProxyConfig struct {
-	DefaultProfile   string                      `mapstructure:"default_profile" yaml:"default_profile"`
-	AutoApply        bool                        `mapstructure:"auto_apply" yaml:"auto_apply"`
-	OverrideExisting bool                        `mapstructure:"override_existing" yaml:"override_existing"`
-	Profiles         map[string]proxyenv.Profile `mapstructure:"profiles" yaml:"profiles"`
+	// DefaultProfile 是 bs proxy use 选中的默认档案，也是 startproxy 不带参数时用的档案。
+	// bs 自己发起的网络操作不读它，而是继承当前 shell 的环境变量。
+	DefaultProfile string                      `mapstructure:"default_profile" yaml:"default_profile"`
+	Profiles       map[string]proxyenv.Profile `mapstructure:"profiles" yaml:"profiles"`
 }
 
 // ToolConfig 控制工具清单与安装行为（需求 3、7、8、9）。
@@ -238,8 +238,8 @@ type UIConfig struct {
 
 // Defaults 返回内置默认配置。
 //
-// 注意：不在这里设置 proxy.default_profile —— 默认"不使用代理"更安全，
-// 由用户或 `bs proxy on <name>` 显式激活。
+// 注意：不在这里设置 proxy.default_profile —— 默认"没有默认档案"更安全，
+// 由用户用 `bs proxy use <profile>` 显式设置。
 func Defaults() Config {
 	return Config{
 		Version: 1,
@@ -263,9 +263,7 @@ func Defaults() Config {
 			LFS:    "auto",
 		},
 		Proxy: ProxyConfig{
-			AutoApply:        true,
-			OverrideExisting: false,
-			Profiles:         map[string]proxyenv.Profile{},
+			Profiles: map[string]proxyenv.Profile{},
 		},
 		Tool: ToolConfig{
 			Manifest:       ManifestConfig{Builtin: true},

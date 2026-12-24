@@ -417,7 +417,7 @@ func (a *App) ShellSubshell(ctx context.Context, shell string, profileName strin
 	}
 	script := init.Content
 	if profileName != "" {
-		env, err := a.RenderProxyEnv(profileName, false, shell)
+		env, err := a.RenderProxyEnv(profileName, shell)
 		if err != nil {
 			return 1, err
 		}

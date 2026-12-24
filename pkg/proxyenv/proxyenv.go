@@ -116,8 +116,7 @@ func RenderProfile(shell Shell, p Profile) (string, error) {
 
 // RenderOff 渲染"关闭代理"的语句：清空全部 ProxyKeys。
 //
-// 这是 `bs proxy off` 能在当前 shell 真正生效的关键——只 unset 我们设置过的键，
-// 不动其他环境变量。
+// 只 unset 我们设置过的键，不动其他环境变量。
 func RenderOff(shell Shell) (string, error) {
 	if shell == ShellJSON {
 		return "{}", nil

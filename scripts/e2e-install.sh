@@ -44,7 +44,6 @@ tool:
       - $WORK/config/tools
 proxy:
   default_profile: e2e
-  auto_apply: true
   profiles:
     e2e:
       http_proxy: $PROXY
@@ -97,6 +96,9 @@ export BS_CACHE_HOME="$WORK/cache"
 # 若可见，安装就会被判成"已安装、跳过"，这条 e2e 也就什么都验证不了了。
 export PATH="$WORK/bin:/usr/bin:/bin"
 export NO_COLOR=1
+# 模拟 startproxy：把默认 profile 的代理变量应用到当前 shell。
+# bs 自己发起的下载只继承当前环境变量，不再从配置偷偷注入。
+eval "$("$BIN" proxy env --shell bash)"
 
 echo "==> 计划（离线预览，应为 release 方式）"
 out="$("$BIN" tool plan $TOOLS)"
