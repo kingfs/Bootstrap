@@ -1259,8 +1259,17 @@ eval "$(bs shell init bash)"
 | `https://github.com/kingfs/Bootstrap/pull/12` | repo + `pull/12` 元信息（提示可 `--fetch pr/12`） |
 | `https://github.com/kingfs/Bootstrap?tab=readme` | 忽略 query |
 | `github.com/kingfs/Bootstrap`（无 scheme） | 识别首段含 `.` → 视为 host |
+| `https://github.com/kata-containers` | `ParseSource` 识别为 owner（`Parse` 仍只接受仓库，报 expected owner/repo） |
+| `https://github.com/kata-containers?tab=repositories` | 同上（去 query） |
+| `github.com/kata-containers` / 裸 `kata-containers`（默认 host 为 github.com） | 同上 |
 
 算法：去空白 → 去 query/fragment（`#` 可作 ref 分隔符）→ 去尾部 `/` → 去 `.git` → 处理 scp-like → 切分路径 → 首段含 `.` 或等于已配置 host 视为 host，否则用 `default_host` → 取 `owner`（GitLab 支持多段，以最后一段为 repo）→ 余下段匹配 `tree|blob|commit|releases/tag|pull|compare` 提取 ref/subpath → 校验 owner/repo 字符集。
+
+**owner 引用（`ParseSource`，2026-12-24）**：先按原规则解析仓库（`Parse` 行为不变），只有
+仓库解析失败且路径确实只有一段 owner 时才识别为 owner。只支持 `github.com`（单段 owner
+必须符合 GitHub 用户名/组织名规则）；`https://gitlab.com/group` 这类单段 GitLab 地址会明确
+报只支持 GitHub，不猜它是不是 owner。裸单段只在 `repo.default_host` 是 `github.com` 时成立。
+`validator` 额外拒绝 `.` / `..` 段，避免 owner/repo 拼路径时向上穿越。
 
 **分支名含 `/` 的歧义（实现约束）**：`/tree/<a>/<b>/...` 里无法判断 `<a>` 是完整分支名还是
 分支名的第一段，除非查询远端。M1 的实现选择可预期的规则：**紧跟关键字的第一段就是 ref，其余是 subpath**。
@@ -1458,6 +1467,20 @@ bs repo merge --to <主根> --from <副根>... [--depth N] [--dry-run]  # 多根
   目标已是 bare mirror → `fetch --prune origin +refs/*:refs/*`；普通 clone/非仓库目录 →
   skip 并提示用 `convert`，绝不覆盖。目录布局与 `bs repo get` 的输入归一化共用 `pkg/giturl`。
   成功后把目标写入 `<mirror.root>/.bootstrap/mirrors.db`。
+- **GitHub owner 展开（2026-12-24，ADR-0023）**：`mirror get` 也接受 GitHub 用户/组织
+  （`https://github.com/<owner>`、`github.com/<owner>`、裸 `<owner>`），先经 GitHub API 列出
+  该 owner 拥有的仓库（地址是 user 还是 org 由 `/users/<owner>` 的 `type` 字段判定；
+  user 调 `/users/<owner>/repos?type=owner`；带令牌且查询的是令牌本人时改调
+  `/user/repos?type=owner` 以包含私有仓库；org 调 `/orgs/<owner>/repos`；`Link` 翻页），
+  默认按仓库对象的 `fork` 字段**排除 fork**，
+  `--include-forks` 才纳入。列表接口复用 `BS_GITHUB_API` 前缀、`GITHUB_TOKEN`/`GH_TOKEN`
+  （以及新增的 `--github-token` / `--github-token-file` / 默认 `~/.github-token`，见 ADR-0024；
+  令牌仍只发给 GitHub 官方 API）与 `pkg/httpx` 的代理/超时/重试；任何一页失败整份 owner
+  失败，不拿半份列表当完整结果。展开出的仓库统一用 `github.com/owner/repo` 重新解析
+  （不受 `repo.default_host` 影响，并拒绝异常名字），与显式仓库输入一起去重；单个仓库
+  失败不阻断其余仓库（退出码 3）。owner 下没有仓库、或过滤后只剩 fork，明确报错。
+  `mirror sync` 仍只扫描本地 mirror，不保存 org 清单；新增仓库需重跑 `mirror get <owner>`，
+  org 移除/改名的旧 mirror 不自动删除。`--dry-run` 允许只读 API 列表，但不 clone/写索引。
 - 更新语义：显式 `+refs/*:refs/*` 与 `--prune` 让上游强推/重命名/删除的分支和标签被覆盖/清理；
   不执行 pull（没有工作区/当前分支）。结果用 `for-each-ref` 摘要比较，区分 `updated` /
   `up-to-date`。`bs mirror sync` 按 `repo.scan.*` 的站点层数发现 mirror，只同步 origin
@@ -1594,7 +1617,7 @@ repo   list | root
 repo   sync [--root DIR] [-j/--jobs N] [--autostash]
 repo   merge --to DIR --from DIR... [--depth N] [--force] [--keep-backup] [--prune-empty]
 
-mirror get <url...> [--root DIR] [--protocol https|ssh] [--lfs auto|always|never]
+mirror get <url...> [--root DIR] [--protocol https|ssh] [--lfs auto|always|never] [--include-forks]
 mirror sync [--root DIR] [-j/--jobs N] [--lfs auto|always|never]
 mirror convert <path...> [--root DIR] [--force] [--lfs auto|always|never]
 mirror scan [--dry-run]
@@ -2024,6 +2047,8 @@ userinfo 换成 `***`）。文件日志（`<state>/logs/<时间>-<工具>.log`�
 | ADR-0020 | **`repo cd` / `repo get --cd` 的目录切换** | 复用 ADR-0007 的同一个标签函数：包装函数拦截 `bs repo cd <repo>` 与 `bs repo get ... --cd`；`repo get --cd` 在 `BS_SHELL_HOOK` 置位时把表格写 stderr、stdout 只写"标记+目标路径"，没装包装函数时正常输出表格并在 stderr 说明 `--cd` 为什么没生效；`--cd` 默认关、只允许单个仓库、与 `--json` 互斥 | 用户实测反馈"执行了 `bs repo cd`，打印了路径却没换目录"——子进程改不了父 shell 的 cwd，这是唯一诚实的实现。新增状态/临时文件协议都会把"BS_SHELL_HOOK 只对被拦截的调用生效"这条边界弄脏；窄到"stdout 一行标记+路径"的协议既不需要 eval，也不怕路径里有空格 |
 | ADR-0021 | **工具选择的多套装并集** | `--profile` 可重复/逗号分隔；多个 profile 展开后取并集并按 id 去重（`extends` 造成的重叠只算一次）；其它过滤维度仍是在并集上筛选；交互式"按套装"改为多选并预勾默认套装；`bs init` 同样支持多个 `--profile`，结果保留旧的单值 `profile` 字段（只有一个套装时）并新增 `profiles` 列表 | 用户反馈"选择工具集时同一个工具能从不同套装/角度重复命中"；不改变单套装语义，命令行与界面都只需记住"多个套装是并集、同名字只处理一次"；`bs tool list/search` 也复用同一过滤逻辑，避免列表与安装看到不同结果 |
 | ADR-0022 | **bare mirror 与现有 clone 的转换** | 只提供 bare mirror（`git clone --mirror`，目录 `*.git`），不做"非 bare mirror"：工作 clone 与 mirror 各守 `repo.root` / `mirror.root`；`mirror.root` 默认 `/data/repos`，`bs init` 可选；`mirror convert` 默认**移动 `.git` 并删除源 clone**（同文件系统 `rename`，对象不复制/不重新下载），从源 `origin` 推导目标并重写 mirror origin 指回上游；脏工作区/stash/未推送提交默认只报告 skip，`--force` 才丢弃；linked worktree 永远拒绝；LFS 用 `git lfs fetch --all` 一并镜像且不 prune；目标已存在 mirror 时先更新目标再删源（合并）；mirror 状态可用 `<mirror.root>/.bootstrap/mirrors.db` 缓存（`get`/`convert`/`sync` 自动维护，`mirror scan` 重建） | 用户明确要 bare mirror、默认移动删除、默认报告本地状态除非 `--force`，并要利用已有 clone 避免重复下载。Git 对非 bare 仓库会拒绝更新已检出分支（实测 `refusing to fetch into branch ... checked out`），所以"非 bare mirror"不可靠；转换采用移动 `.git` 才能既保留全部对象又省磁盘。转换前先抓 LFS、快照 refs 并在失败时回滚，保证源可恢复；目标已存在 mirror 应更新到最新而不是停着不动。 |
+| ADR-0023 | **按 GitHub owner 批量 mirror** | `bs mirror get` 接受 GitHub 用户/组织引用（单段 host 地址/裸 owner），通过 GitHub REST API 列出其拥有的仓库并逐个走现有 mirror plan/apply；默认排除 `fork`，`--include-forks` 才纳入；展开结果与显式仓库输入去重；单个仓库失败不阻断其他仓库（退出码 3）；只支持 `github.com`，不保存 org 清单，`mirror sync` 不自动发现新增仓库 | 用户要整组备份 org/user 且明确排除 fork。GitHub API 有公开的 `fork` 字段，REST 匿名可用、带令牌可提配额，且现有 `BS_GITHUB_API`/令牌/代理设施可直接复用；GitLab 多级 namespace 与 owner/repo 离线不可区分，先明确拒绝而不是误判。不持久化清单保持了现有"mirror get 幂等重跑即可补齐"的简单语义，避免新增状态与删除策略。 |
+| ADR-0024 | **GitHub API 令牌来源** | 新增全局参数 `--github-token <令牌>` 与 `--github-token-file <路径>`（互斥），并默认读取 `~/.github-token`；优先级 `--github-token` > `--github-token-file` > `GITHUB_TOKEN` > `GH_TOKEN` > `~/.github-token`。显式文件不存在/为空/多行立即报错；默认文件按可选处理（不存在忽略、损坏告警后忽略）。令牌仍经 `ghrelease.AttachToken` 只发给 GitHub 官方 API，配了 `BS_GITHUB_API` 镜像时不发；适用于 mirror owner 列表、工具 checksum digest 查询与自更新 | 用户实际撞上匿名 API 60 次/小时限流（`/users/<owner>` 403），需要可直接使用的令牌入口；同时有团队使用 `~/.github-token` 习惯。保留环境变量兼容旧用法，文件方式避免令牌进 shell 历史/进程参数；默认文件不阻塞不联网命令。 |
 
 ### 18.2 已闭环
 

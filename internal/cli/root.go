@@ -40,6 +40,10 @@ type Options struct {
 	NoColor    bool
 	Verbose    int
 	LogLevel   string
+	// GitHubToken / GitHubTokenFile 是 GitHub API 令牌的显式来源；都为空时自动读取
+	// GITHUB_TOKEN、GH_TOKEN 或 ~/.github-token。
+	GitHubToken     string
+	GitHubTokenFile string
 
 	// NonInteractive 由 `--non-interactive`、`CI=1` 或"输出不是终端"置位：
 	// 此时绝不阻塞等待输入，破坏性操作必须由 `--yes` 明确授权（ADR-0003）。
@@ -144,6 +148,8 @@ func (rt *Runtime) newRootCmd() *cobra.Command {
 	pf.StringVar(&rt.Opts.ConfigFile, "config", "", "指定配置文件（跳过分层搜索）")
 	pf.StringVar(&rt.Opts.RepoRoot, "repo-root", "", "覆盖配置中的 repo.root")
 	pf.StringVar(&rt.Opts.MirrorRoot, "mirror-root", "", "覆盖配置中的 mirror.root")
+	pf.StringVar(&rt.Opts.GitHubToken, "github-token", "", "GitHub API 令牌（优先级最高；默认依次用 GITHUB_TOKEN/GH_TOKEN/~/.github-token）")
+	pf.StringVar(&rt.Opts.GitHubTokenFile, "github-token-file", "", "读取 GitHub API 令牌的文件（默认 ~/.github-token，存在即自动读取）")
 	pf.BoolVar(&rt.Opts.DryRun, "dry-run", false, "只展示将要执行的操作，不产生任何修改")
 	pf.BoolVarP(&rt.Opts.Yes, "yes", "y", false, "自动回答所有确认；bs init 下表示全自动（连选什么都不问）")
 	pf.BoolVar(&rt.Opts.JSON, "json", false, "以 JSON 输出（便于脚本消费）")
@@ -259,6 +265,13 @@ func (rt *Runtime) init(cmd *cobra.Command) error {
 	// 进度输出由配置 ui.progress 决定（auto = 只在终端上打）。
 	rt.App.Progress = rt.progressHook()
 	rt.App.ExePath = rt.Opts.ExePath
+	token, tokenFile := strings.TrimSpace(rt.Opts.GitHubToken), strings.TrimSpace(rt.Opts.GitHubTokenFile)
+	if token != "" && tokenFile != "" {
+		return usageErrf("--github-token 与 --github-token-file 不能同时使用")
+	}
+	if err := rt.App.ResolveGitHubToken(token, tokenFile); err != nil {
+		return preconditionErrf("%v", err)
+	}
 
 	// 时限：flag > 配置 timeouts.global。flag 用默认值 0 表示"没给"，
 	// 因此这里不能区分"显式 --timeout 0"——那本来就等于"不限"，语义一致。

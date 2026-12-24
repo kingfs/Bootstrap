@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -129,6 +130,34 @@ func TestGetBytesAndStatusError(t *testing.T) {
 	c.Retries = 1
 	if _, err := c.GetBytes(context.Background(), srv.URL+"/boom"); err == nil {
 		t.Error("5xx must fail")
+	}
+}
+
+// TestGetCtxBodyReadableAfterReturn：GetCtx 返回的是"调用方读完并关闭 body"的响应，
+// 不能在返回时就把预算 context cancel 掉，否则读取 body 永远是 context canceled。
+// 仓库列表要靠响应头 Link 翻页，同时要读 JSON body，正好落在这条契约上。
+func TestGetCtxBodyReadableAfterReturn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", `</next>; rel="next"`)
+		_, _ = w.Write([]byte(`[{"name":"repo"}]`))
+	}))
+	defer srv.Close()
+
+	c := New(5*time.Second, nil)
+	resp, err := c.GetCtx(context.Background(), srv.URL+"/page")
+	if err != nil {
+		t.Fatalf("GetCtx: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body after GetCtx returned: %v", err)
+	}
+	if string(body) != `[{"name":"repo"}]` {
+		t.Errorf("body = %q", body)
+	}
+	if resp.Header.Get("Link") == "" {
+		t.Error("response headers should still be available for pagination")
 	}
 }
 

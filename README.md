@@ -41,7 +41,9 @@ BS_BASE_URL=https://mirror.example.com/bootstrap BS_VERSION=v0.1.0 sh scripts/in
 
 少数仓库（例如 herdr）不在 Release 里发校验和文件，`bs` 会退回查询 GitHub API 的 asset
 digest；匿名 API 只有 60 次/小时/IP，共享出口上容易用光。给了 `GITHUB_TOKEN`（或 `GH_TOKEN`）
-就是 5000 次/小时——令牌只发给 GitHub 官方 API，配了镜像前缀时不发。
+就是 5000 次/小时；也可以 `--github-token <令牌>`、`--github-token-file <文件>`，或把令牌放进
+`~/.github-token`（存在即自动读取）。优先级：`--github-token` > `--github-token-file` >
+`GITHUB_TOKEN` > `GH_TOKEN` > `~/.github-token`。令牌只发给 GitHub 官方 API，配了镜像前缀时不发。
 
 也可以直接下载归档，或从源码构建：
 
@@ -210,7 +212,7 @@ https://github.com/kingfs/Bootstrap/tree/dev/internal/foo
 
 | 命令 | 说明 |
 | --- | --- |
-| `bs mirror get <repo>... [--root DIR] [--protocol https\|ssh] [--lfs auto\|always\|never]` | 目标不存在 → `git clone --mirror`；已是 bare mirror → `fetch --prune` 并更新 LFS；目标存在但不是 bare mirror（如普通 clone）→ 跳过并提示用 `convert`，绝不覆盖；成功后写入 `mirrors.db` |
+| `bs mirror get <repo>... [--root DIR] [--protocol https\|ssh] [--lfs auto\|always\|never] [--include-forks]` | 目标不存在 → `git clone --mirror`；已是 bare mirror → `fetch --prune` 并更新 LFS；目标存在但不是 bare mirror（如普通 clone）→ 跳过并提示用 `convert`，绝不覆盖；成功后写入 `mirrors.db`。输入也可以是 GitHub 用户/组织（如 `https://github.com/kata-containers` 或裸 owner）：经 GitHub API 列出其拥有的仓库，默认**排除 fork**，再逐个镜像；`--include-forks` 才纳入 |
 | `bs mirror sync [-j N] [--root DIR] [--lfs ...]` | 按站点层数扫描 `mirror.root`，并发 `fetch --prune origin +refs/*:refs/*`；只同步 origin 在 `repo.hosts` 白名单里的 mirror，单仓库失败不中断整体；同步后刷新 `mirrors.db` |
 | `bs mirror convert <path>... [--force] [--dry-run] [--root DIR]` | 把已有普通 clone（单个仓库或 group 目录）原地转换成 bare mirror，默认**移动 `.git` 并删除源 clone**，不重新下载已有对象；目标已是 bare mirror 时改为先更新目标再删源；转换后 origin 指回上游，后续可 `mirror sync`；成功后会写 `mirrors.db` 并从 `repos.db` 移除旧条目 |
 | `bs mirror scan [--dry-run]` | 按站点层数扫描 `mirror.root` 下的 bare mirror，重建 `<mirror.root>/.bootstrap/mirrors.db`（与 `repo scan` 对称） |
@@ -220,6 +222,16 @@ https://github.com/kingfs/Bootstrap/tree/dev/internal/foo
 `mirror.lfs`：`auto`（默认，有 `git-lfs` 时抓全部 LFS）| `always`（没装 `git-lfs` 直接失败）|
 `never`（只镜像 Git 对象）。`auto` 下仓库确实引用 LFS 却没装 `git-lfs` 时会报失败，不会假装完整；
 LFS 对象存放在 `<mirror>/lfs/objects/`，同步用 `git lfs fetch --all origin`（不做 prune）。
+
+owner 展开说明：只支持 `github.com` 的用户/组织（GitLab 多级 namespace 与 `owner/repo`
+无法离线区分，不猜）。地址是 user 还是 org 由 GitHub API 判定（`/users/<owner>` 返回的
+`type` 字段）；单个仓库直接给仓库地址即可（`https://github.com/kata-containers/repo_name`）。
+展开时调用 GitHub API（复用 `BS_GITHUB_API` 镜像前缀；匿名配额 60 次/小时/IP，令牌来源见上，
+带令牌为 5000 次/小时，私有仓库也需要令牌），按仓库的 `fork` 字段过滤 fork。重复输入同一
+仓库会去重；owner 下单个仓库失败不阻断其余仓库，部分失败退出码 3。`mirror sync` 不会发现
+org 新增仓库，需要再次运行 `mirror get <owner>`（或把 `bs mirror get <owner>` 放进定时任务）；
+已从 org 移除的本地 mirror 不会被自动删除。`--dry-run` 仍会做只读的 API 列表请求，但不 clone、
+不写目录、不写 `mirrors.db`。
 
 mirror 索引与 `repos.db` 对称，放在 `<mirror.root>/.bootstrap/mirrors.db`：
 `mirror get`/`convert`/`sync` 会自动更新条目，`mirror scan` 负责全量重建，

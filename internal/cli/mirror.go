@@ -48,16 +48,28 @@ func (rt *Runtime) mirrorGetCmd() *cobra.Command {
 	var protocol string
 	cmd := &cobra.Command{
 		Use:   "get <repo>...",
-		Short: "mirror clone 一个/多个仓库；已存在则从上游更新全部 refs",
+		Short: "mirror clone 一个/多个仓库或 GitHub owner；已存在则从上游更新全部 refs",
 		Long: `把仓库 bare mirror 到 <mirror.root>/<host>/<owner>/<repo>.git。
 
 输入写法与 bs repo get 相同（URL、git@host:owner/repo.git、owner/repo、网页地址）。
+单个仓库直接给仓库地址即可：https://github.com/kata-containers/repo_name。
+也支持 GitHub 用户/组织地址（如 https://github.com/kata-containers 或裸 owner）：
+先通过 GitHub API 列出其拥有的仓库，默认排除 fork，再逐个镜像（--include-forks 可纳入）。
+地址是用户还是组织由 GitHub API 判定（/users/<owner> 返回的 type 字段）。
+owner 展开需要访问 GitHub API；匿名配额 60 次/小时/IP，设置 GITHUB_TOKEN 或 GH_TOKEN
+可提高到 5000 次/小时；也可以用 --github-token 直接给令牌，或 --github-token-file
+指定文件（默认若存在 ~/.github-token 会自动读取）。私有仓库也需要令牌。
+优先级：--github-token > --github-token-file > GITHUB_TOKEN > GH_TOKEN > ~/.github-token。
+BS_GITHUB_API 镜像前缀同样生效（令牌不会发给镜像）。
+
 目标不存在 → git clone --mirror；目标已是 bare mirror → fetch --prune 并更新 LFS；
 目标存在但不是 bare mirror（例如普通 clone）→ 跳过并提示用 bs mirror convert，绝不覆盖。
 
 LFS：mirror.lfs=auto（默认）时若 PATH 上有 git-lfs，会在 fetch 后执行
 git lfs fetch --all origin；仓库用到 LFS 但没装 git-lfs 会报失败而不是假装完整。
-本命令不写 repo 索引（mirror 没有工作区，也不需要 cd）。`,
+本命令不写 repo 索引（mirror 没有工作区，也不需要 cd）。
+owner 展开后单个仓库失败不阻断其它仓库，部分失败退出码 3；mirror sync 不会自动发现
+org 新增仓库，需要再次运行 mirror get <owner>。`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateLFSFlag(opts.LFS); err != nil {
@@ -84,6 +96,7 @@ git lfs fetch --all origin；仓库用到 LFS 但没装 git-lfs 会报失败而�
 	cmd.Flags().StringVar(&opts.Root, "root", "", "mirror 根目录（默认取配置 mirror.root）")
 	cmd.Flags().StringVar(&protocol, "protocol", "", "clone 协议：https|ssh（默认取 repo.clone.protocol）")
 	cmd.Flags().StringVar(&opts.LFS, "lfs", "", "LFS 策略：auto|always|never（默认取配置 mirror.lfs）")
+	cmd.Flags().BoolVar(&opts.IncludeForks, "include-forks", false, "owner 展开时也镜像 fork 仓库（默认排除）")
 	return cmd
 }
 
@@ -306,7 +319,11 @@ func renderMirrorResults(rt *Runtime, results []app.MirrorGetResult) {
 		if status == "" {
 			status = r.Action
 		}
-		fmt.Fprintf(tw, "%-8s %s\n", status, r.Path)
+		label := r.Path
+		if label == "" {
+			label = r.Input
+		}
+		fmt.Fprintf(tw, "%-8s %s\n", status, label)
 		if rt.Opts.Verbose > 0 || status == "failed" || status == "skipped" || status == "planned" {
 			fmt.Fprintf(tw, "\t%s\n", r.Message)
 			if status != "skipped" {

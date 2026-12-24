@@ -62,6 +62,10 @@ type App struct {
 	// TrustStore 覆盖"系统 CA 证书"探测（nil = hostinfo.DetectTrustStore；测试注入用）。
 	TrustStore func() hostinfo.TrustStore
 
+	// GitHub API 令牌（CLI/文件显式指定时非空；自动模式见 githubToken）。
+	githubTokenOverride    string
+	githubTokenOverrideSet bool
+
 	// loaded 缓存已装载的清单，避免一次命令里重复解析 YAML。
 	loaded *manifest.Loaded
 }

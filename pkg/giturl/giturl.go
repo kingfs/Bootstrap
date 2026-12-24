@@ -181,6 +181,160 @@ func Parse(raw, defaultHost string) (Ref, error) {
 	return ref, nil
 }
 
+// SourceKind 区分一条输入是具体仓库还是用户/组织（要求展开其下仓库）。
+type SourceKind string
+
+const (
+	// SourceRepo 表示输入归一化为一个仓库引用。
+	SourceRepo SourceKind = "repo"
+	// SourceOwner 表示输入是一个用户/组织引用，需要列仓库后再逐个镜像。
+	SourceOwner SourceKind = "owner"
+)
+
+// OwnerRef 是一个归一化后的用户/组织引用。
+//
+// 只有 GitHub 的 owner 展开受支持：GitLab 的多级 namespace（group/sub）与
+// owner/repo 在语法上无法离线区分，所以不把那种形态猜成 owner。
+type OwnerRef struct {
+	Host  string
+	Owner string
+	Raw   string
+}
+
+// String 返回 host/owner。
+func (o OwnerRef) String() string {
+	return o.Host + "/" + o.Owner
+}
+
+// Source 是 ParseSource 的结果。
+type Source struct {
+	Kind  SourceKind
+	Ref   Ref
+	Owner OwnerRef
+}
+
+// ParseSource 把输入分为"仓库引用"或"GitHub 用户/组织引用"。
+//
+// 判定顺序：先按原有规则解析仓库（行为完全不变）；只有当仓库解析失败、且输入
+// 确实只有一段 owner 路径时才考虑 owner。这样 `owner/repo`、带 ref/subpath 的
+// 网页地址等仍走原有路径，不会因为新增 owner 能力而改变含义。
+//
+// 支持的单段形态：`https://github.com/owner`、`http://github.com/owner`、
+// `github.com/owner`、`git@github.com:owner`、以及使用默认 host 的裸 `owner`
+// （仅当默认 host 是 github.com）。其他 host 返回明确错误。
+func ParseSource(raw, defaultHost string) (Source, error) {
+	ref, repoErr := Parse(raw, defaultHost)
+	if repoErr == nil {
+		return Source{Kind: SourceRepo, Ref: ref}, nil
+	}
+	owner, shaped, err := parseOwnerCandidate(raw, defaultHost)
+	if !shaped {
+		return Source{}, repoErr
+	}
+	if err != nil {
+		return Source{}, err
+	}
+	return Source{Kind: SourceOwner, Owner: owner}, nil
+}
+
+// parseOwnerCandidate 尝试把输入解析为单段 owner。
+//
+// shaped 为 false 表示输入根本不是 owner 形态（例如有两段以上），调用方应保留
+// 原来的仓库解析错误。shaped 为 true 时 err 说明为什么这个 owner 不能用
+// （非 GitHub host / 非法字符等），比笼统的 expected owner/repo 更容易排查。
+func parseOwnerCandidate(raw, defaultHost string) (OwnerRef, bool, error) {
+	if defaultHost == "" {
+		defaultHost = DefaultHost
+	}
+	in := strings.TrimSpace(raw)
+	if in == "" {
+		return OwnerRef{}, false, nil
+	}
+	// owner 引用没有 ref/subpath 语义：query/fragment 都只是网页上的定位参数。
+	if i := strings.IndexAny(in, "?#"); i >= 0 {
+		in = in[:i]
+	}
+	in = strings.TrimSuffix(strings.TrimSpace(in), "/")
+	if in == "" {
+		return OwnerRef{}, false, nil
+	}
+
+	host := defaultHost
+	var path string
+	explicitHost := false
+	switch {
+	case strings.Contains(in, "://"):
+		_, rest, _ := strings.Cut(in, "://")
+		if at := strings.LastIndex(rest, "@"); at >= 0 && !strings.Contains(rest[:at], "/") {
+			rest = rest[at+1:]
+		}
+		h, p, ok := strings.Cut(rest, "/")
+		if !ok {
+			return OwnerRef{}, false, nil
+		}
+		host = strings.ToLower(h)
+		path = p
+		explicitHost = true
+	case scpLike(in):
+		before, after, _ := strings.Cut(in, ":")
+		if at := strings.LastIndex(before, "@"); at >= 0 {
+			before = before[at+1:]
+		}
+		host = strings.ToLower(before)
+		path = after
+		explicitHost = true
+	default:
+		path = in
+	}
+
+	segs := splitSegments(path)
+	if len(segs) == 0 {
+		return OwnerRef{}, false, nil
+	}
+	// 无 scheme 的 `github.com/owner` 形式：首段是 host 时不能把它当 owner。
+	if !explicitHost && looksLikeHost(segs[0]) {
+		if len(segs) == 1 {
+			return OwnerRef{}, false, nil
+		}
+		host = strings.ToLower(segs[0])
+		segs = segs[1:]
+	}
+	if len(segs) != 1 {
+		return OwnerRef{}, false, nil
+	}
+	owner := segs[0]
+	if !strings.EqualFold(host, "github.com") {
+		return OwnerRef{}, true, fmt.Errorf("cannot expand owner reference %q: only github.com owners are supported", raw)
+	}
+	if !validGitHubOwner(owner) {
+		return OwnerRef{}, true, fmt.Errorf("cannot expand owner reference %q: invalid GitHub owner %q", raw, owner)
+	}
+	return OwnerRef{Host: "github.com", Owner: owner, Raw: raw}, true, nil
+}
+
+// validGitHubOwner 校验 GitHub 的用户/组织名：1-39 个字符，只允许字母、数字和
+// 连字符，且不能以连字符开头或结尾。比仓库名的宽松字符集更严格，避免把路径穿越
+// 或奇怪字符带进后续 API 请求与本地目录。
+func validGitHubOwner(s string) bool {
+	if len(s) == 0 || len(s) > 39 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 || i == len(s)-1 {
+			if !alnum {
+				return false
+			}
+			continue
+		}
+		if !alnum && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // SSHTarget 是 git 走 SSH 传输时要连的主机与端口。
 type SSHTarget struct {
 	Host string // 不带方括号、不带端口
@@ -330,11 +484,12 @@ func (r Ref) validate() error {
 		return fmt.Errorf("cannot parse repository reference %q: empty owner or repo", r.Raw)
 	}
 	for _, part := range strings.Split(r.Owner, "/") {
-		if !segmentRe.MatchString(part) {
+		// "." / ".." 会通过字符集匹配，但拼进本地路径时会向上穿越；必须单独拒绝。
+		if part == "." || part == ".." || !segmentRe.MatchString(part) {
 			return fmt.Errorf("cannot parse repository reference %q: invalid owner segment %q", r.Raw, part)
 		}
 	}
-	if !segmentRe.MatchString(r.Repo) {
+	if r.Repo == "." || r.Repo == ".." || !segmentRe.MatchString(r.Repo) {
 		return fmt.Errorf("cannot parse repository reference %q: invalid repo name %q", r.Raw, r.Repo)
 	}
 	return nil

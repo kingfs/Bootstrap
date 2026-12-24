@@ -78,6 +78,8 @@ func TestParseErrors(t *testing.T) {
 		"https://github.com/kingfs",
 		"justoneword",
 		"https://github.com/king fs/Bootstrap",
+		"https://github.com/owner/..",
+		"https://github.com/../etc/passwd",
 	} {
 		t.Run(in, func(t *testing.T) {
 			if got, err := Parse(in, ""); err == nil {
@@ -186,6 +188,93 @@ func TestParseSSHTarget(t *testing.T) {
 			}
 			if ok && got != c.want {
 				t.Errorf("ParseSSHTarget(%q) = %+v, want %+v", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestParseSourceRepoUnchanged(t *testing.T) {
+	for _, in := range []string{
+		"kingfs/Bootstrap",
+		"https://github.com/kingfs/Bootstrap",
+		"git@github.com:kingfs/Bootstrap.git",
+		"https://github.com/kingfs/Bootstrap/tree/main/internal/foo",
+	} {
+		t.Run(in, func(t *testing.T) {
+			src, err := ParseSource(in, "")
+			if err != nil {
+				t.Fatalf("ParseSource(%q): %v", in, err)
+			}
+			if src.Kind != SourceRepo {
+				t.Fatalf("Kind = %q, want %q", src.Kind, SourceRepo)
+			}
+			if src.Ref.Owner != "kingfs" || src.Ref.Repo != "Bootstrap" {
+				t.Errorf("Ref = %+v", src.Ref)
+			}
+		})
+	}
+}
+
+func TestParseSourceOwner(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "https", in: "https://github.com/kata-containers", want: "kata-containers"},
+		{name: "http", in: "http://github.com/kingfs", want: "kingfs"},
+		{name: "trailing slash", in: "https://github.com/kata-containers/", want: "kata-containers"},
+		{name: "query", in: "https://github.com/kata-containers?tab=repositories", want: "kata-containers"},
+		{name: "fragment", in: "https://github.com/kata-containers#readme", want: "kata-containers"},
+		{name: "no scheme with host", in: "github.com/kata-containers", want: "kata-containers"},
+		{name: "scp like", in: "git@github.com:kata-containers", want: "kata-containers"},
+		{name: "bare with default host", in: "kata-containers", want: "kata-containers"},
+		{name: "case preserved", in: "https://github.com/Kata-Containers", want: "Kata-Containers"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			src, err := ParseSource(tc.in, "")
+			if err != nil {
+				t.Fatalf("ParseSource(%q): %v", tc.in, err)
+			}
+			if src.Kind != SourceOwner {
+				t.Fatalf("Kind = %q, want %q", src.Kind, SourceOwner)
+			}
+			if src.Owner.Host != "github.com" || src.Owner.Owner != tc.want {
+				t.Errorf("Owner = %+v, want github.com/%s", src.Owner, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseSourceOwnerUsesDefaultHost(t *testing.T) {
+	// 裸 owner 只在默认 host 是 github.com 时成立；默认 host 换成 GitLab 时
+	// 不能把 gitlab 上无法区分的 namespace 猜成 owner。
+	if _, err := ParseSource("kata-containers", "gitlab.com"); err == nil {
+		t.Fatal("bare owner with gitlab default host should fail")
+	}
+	// 显式 GitHub URL 不受默认 host 影响。
+	src, err := ParseSource("https://github.com/kata-containers", "gitlab.com")
+	if err != nil || src.Kind != SourceOwner || src.Owner.Host != "github.com" {
+		t.Fatalf("explicit github owner with gitlab default: %+v, err=%v", src, err)
+	}
+}
+
+func TestParseSourceErrors(t *testing.T) {
+	for _, in := range []string{
+		"",
+		"   ",
+		"https://github.com/",
+		"https://github.com",
+		"https://gitlab.com/group",
+		"https://github.com/bad_owner",
+		"https://github.com/-bad",
+		"https://github.com/bad-",
+		"https://github.com/bad owner/repo",
+	} {
+		t.Run(in, func(t *testing.T) {
+			if src, err := ParseSource(in, ""); err == nil {
+				t.Fatalf("ParseSource(%q) = %+v, want error", in, src)
 			}
 		})
 	}

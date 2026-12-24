@@ -94,10 +94,29 @@ func New(timeout time.Duration, env map[string]string) *Client {
 // 给"需要看响应头/最终跳转地址"的调用方使用（例如跟随 /releases/latest 的重定向）。
 func (c *Client) GetCtx(ctx context.Context, rawURL string) (*http.Response, error) {
 	ctx, cancel := withBudget(ctx, c.Timeout)
-	defer cancel()
 	req := mustRequest(ctx, rawURL, c.UserAgent)
 	c.setAuth(req)
-	return c.HTTP.Do(req)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	// 预算必须覆盖到响应体读完：直接在返回前 cancel 会让调用方读 body 时得到
+	// "context canceled"（GetCtx 的契约就是返回可读的响应体）。
+	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+// cancelOnClose 让 GetCtx 的预算在调用方关闭响应体时才释放。
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }
 
 // setAuth 按 TokenHosts 白名单给请求挂上 Bearer 令牌。

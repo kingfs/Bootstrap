@@ -10,6 +10,9 @@ import (
 
 	"github.com/kingfs/Bootstrap/internal/gitrepo"
 	"github.com/kingfs/Bootstrap/pkg/fsx"
+	"github.com/kingfs/Bootstrap/pkg/ghrelease"
+	"github.com/kingfs/Bootstrap/pkg/ghrepo"
+	"github.com/kingfs/Bootstrap/pkg/giturl"
 )
 
 // MirrorOptions 控制 mirror get/sync。
@@ -17,6 +20,8 @@ type MirrorOptions struct {
 	Root     string
 	Protocol string
 	LFS      string
+	// IncludeForks 控制 owner 展开时是否把 fork 仓库也纳入镜像；默认排除。
+	IncludeForks bool
 }
 
 func (o MirrorOptions) toManager(root string) gitrepo.MirrorOptions {
@@ -25,15 +30,16 @@ func (o MirrorOptions) toManager(root string) gitrepo.MirrorOptions {
 
 // MirrorGetResult 是单个 mirror get 的结果。
 type MirrorGetResult struct {
-	Input    string   `json:"input"`
-	Slug     string   `json:"slug,omitempty"`
-	Path     string   `json:"path"`
-	Action   string   `json:"action,omitempty"`
-	Reason   string   `json:"reason,omitempty"`
-	Status   string   `json:"status,omitempty"`
-	Message  string   `json:"message,omitempty"`
-	Note     string   `json:"note,omitempty"`
-	Commands []string `json:"commands,omitempty"`
+	Input        string   `json:"input"`
+	ExpandedFrom string   `json:"expanded_from,omitempty"`
+	Slug         string   `json:"slug,omitempty"`
+	Path         string   `json:"path"`
+	Action       string   `json:"action,omitempty"`
+	Reason       string   `json:"reason,omitempty"`
+	Status       string   `json:"status,omitempty"`
+	Message      string   `json:"message,omitempty"`
+	Note         string   `json:"note,omitempty"`
+	Commands     []string `json:"commands,omitempty"`
 }
 
 // MirrorStatusView 在 mirror 状态上补充根目录来源。
@@ -79,7 +85,15 @@ func (a *App) resolveMirrorRoot(raw string) (string, error) {
 	return abs, nil
 }
 
-// MirrorGet 处理一批仓库输入：不存在则 mirror clone，已存在则更新。
+// mirrorInput 是展开后的一条待处理项：要么是具体仓库，要么是某个输入的失败。
+type mirrorInput struct {
+	raw          string // 失败时展示的原始输入
+	planInput    string // 传给 PlanMirror 的仓库输入
+	expandedFrom string // owner 展开来源（仅展开出的仓库有值）
+	failure      error
+}
+
+// MirrorGet 处理一批仓库或 GitHub 用户/组织输入：不存在则 mirror clone，已存在则更新。
 func (a *App) MirrorGet(ctx context.Context, inputs []string, opts MirrorOptions) ([]MirrorGetResult, error) {
 	mgr := a.RepoManager()
 	root := opts.Root
@@ -92,20 +106,32 @@ func (a *App) MirrorGet(ctx context.Context, inputs []string, opts MirrorOptions
 	}
 	mopts := opts.toManager(root)
 
-	results := make([]MirrorGetResult, 0, len(inputs))
-	var applyErr error
-	for _, in := range inputs {
-		plan, err := mgr.PlanMirror(in, root, mopts)
+	items := a.expandMirrorInputs(ctx, inputs, opts.IncludeForks)
+	results := make([]MirrorGetResult, 0, len(items))
+	var errs []error
+	for _, item := range items {
+		if item.failure != nil {
+			res, err := mirrorFailureResult(item.raw, item.failure)
+			res.ExpandedFrom = item.expandedFrom
+			results = append(results, res)
+			errs = append(errs, err)
+			continue
+		}
+		plan, err := mgr.PlanMirror(item.planInput, root, mopts)
 		if err != nil {
-			applyErr = err
-			return results, applyErr
+			res, werr := mirrorFailureResult(item.planInput, err)
+			res.ExpandedFrom = item.expandedFrom
+			results = append(results, res)
+			errs = append(errs, werr)
+			continue
 		}
 		res := MirrorGetResult{
-			Input:  in,
-			Slug:   plan.Ref.Slug(),
-			Path:   plan.Path,
-			Action: string(plan.Action),
-			Reason: plan.Reason,
+			Input:        item.planInput,
+			ExpandedFrom: item.expandedFrom,
+			Slug:         plan.Ref.Slug(),
+			Path:         plan.Path,
+			Action:       string(plan.Action),
+			Reason:       plan.Reason,
 		}
 		for _, c := range plan.Commands {
 			res.Commands = append(res.Commands, c.String())
@@ -121,19 +147,115 @@ func (a *App) MirrorGet(ctx context.Context, inputs []string, opts MirrorOptions
 		if err != nil {
 			res.Status = "failed"
 			results = append(results, res)
-			applyErr = fmt.Errorf("%s: %w", in, err)
-			return results, applyErr
+			errs = append(errs, fmt.Errorf("%s: %w", item.planInput, err))
+			continue
 		}
 		results = append(results, res)
 		// 只要目标确实是一个 bare mirror 且不是干跑，就顺手记进 mirrors.db，
 		// 后续 `mirror list` 无需先跑 `mirror scan`。
 		if !a.DryRun && gitrepo.IsBareMirrorDir(plan.Path) {
 			if ierr := upsertMirrorIndex(ctx, mgr, root, plan.Path); ierr != nil {
-				return results, ierr
+				errs = append(errs, fmt.Errorf("%s: %w", item.planInput, ierr))
 			}
 		}
 	}
-	return results, applyErr
+	return results, errors.Join(errs...)
+}
+
+// mirrorFailureResult 把一次输入/计划失败转成结果行，并尽量让错误文本带上原始输入。
+func mirrorFailureResult(raw string, err error) (MirrorGetResult, error) {
+	msg := err.Error()
+	if raw != "" && !strings.Contains(msg, raw) {
+		msg = raw + ": " + msg
+		err = fmt.Errorf("%s: %w", raw, err)
+	}
+	return MirrorGetResult{Input: raw, Status: "failed", Message: msg}, err
+}
+
+// expandMirrorInputs 把仓库输入和 GitHub owner 输入展开成具体的单仓库处理项。
+//
+// owner 展开只对 GitHub 生效（由 giturl.ParseSource 保证）；fork 默认排除，
+// opts.IncludeForks 时才纳入。失败项保留在原输入位置，其他输入继续处理。
+func (a *App) expandMirrorInputs(ctx context.Context, inputs []string, includeForks bool) []mirrorInput {
+	seen := make(map[string]bool)
+	out := make([]mirrorInput, 0, len(inputs))
+	for _, raw := range inputs {
+		src, err := giturl.ParseSource(raw, a.Cfg.Repo.DefaultHost)
+		if err != nil {
+			out = append(out, mirrorInput{raw: raw, failure: err})
+			continue
+		}
+		switch src.Kind {
+		case giturl.SourceRepo:
+			key := strings.ToLower(src.Ref.Slug())
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, mirrorInput{raw: raw, planInput: raw})
+		case giturl.SourceOwner:
+			items, err := a.expandMirrorOwner(ctx, raw, src.Owner, includeForks, seen)
+			if err != nil {
+				out = append(out, mirrorInput{raw: raw, failure: err})
+				continue
+			}
+			out = append(out, items...)
+		default:
+			out = append(out, mirrorInput{raw: raw, failure: fmt.Errorf("unsupported mirror input %q", raw)})
+		}
+	}
+	return out
+}
+
+// expandMirrorOwner 列出 GitHub owner 下的仓库并生成处理项。
+//
+// 只有整份列表都成功校验后才更新 seen，避免中途失败留下"已处理"的假状态；
+// 仓库名一律用 `github.com/owner/name` 重新解析，既不受 repo.default_host 影响，
+// 也防止 API 返回的异常名字被直接当成路径。
+func (a *App) expandMirrorOwner(ctx context.Context, raw string, owner giturl.OwnerRef, includeForks bool, seen map[string]bool) ([]mirrorInput, error) {
+	repos, err := ghrepo.ListOwnerRepos(ctx, a.httpClient(), ghrelease.APIBaseURL, owner.Owner)
+	if err != nil {
+		return nil, err
+	}
+	var items []mirrorInput
+	localSeen := make(map[string]bool)
+	excludedForks := 0
+	eligible := 0
+	for _, repo := range repos {
+		if repo.Fork && !includeForks {
+			excludedForks++
+			continue
+		}
+		full := strings.TrimSpace(repo.FullName)
+		if full == "" {
+			full = owner.Owner + "/" + repo.Name
+		}
+		planInput := "github.com/" + full
+		ref, perr := giturl.Parse(planInput, "")
+		if perr != nil {
+			return nil, fmt.Errorf("GitHub API returned invalid repository %q for owner %s: %w", full, owner.Owner, perr)
+		}
+		eligible++
+		key := strings.ToLower(ref.Slug())
+		if seen[key] || localSeen[key] {
+			continue
+		}
+		localSeen[key] = true
+		items = append(items, mirrorInput{raw: raw, planInput: planInput, expandedFrom: raw})
+	}
+	if len(repos) == 0 {
+		return nil, fmt.Errorf("GitHub owner %s has no repositories", owner)
+	}
+	if excludedForks == len(repos) {
+		return nil, fmt.Errorf("GitHub owner %s has only fork repositories (%d); use --include-forks to mirror them", owner, excludedForks)
+	}
+	if eligible == 0 {
+		return nil, fmt.Errorf("GitHub owner %s has no non-fork repositories", owner)
+	}
+	for key := range localSeen {
+		seen[key] = true
+	}
+	return items, nil
 }
 
 // MirrorSync 并发更新 mirror.root 下所有 mirror。
